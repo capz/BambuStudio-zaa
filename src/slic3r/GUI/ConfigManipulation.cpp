@@ -818,18 +818,23 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     bool have_support_material = config->opt_bool("enable_support") || have_raft;
     // BBS
     SupportType support_type = config->opt_enum<SupportType>("support_type");
-    bool have_support_interface = config->opt_int("support_interface_top_layers") > 0 || config->opt_int("support_interface_bottom_layers") > 0;
+    const bool fins = support_type == stFinsAuto;
+    const bool have_support_interface = (!fins || have_raft) &&
+        (config->opt_int("support_interface_top_layers") > 0 || config->opt_int("support_interface_bottom_layers") > 0);
     bool have_support_soluble = have_support_material && config->opt_float("support_top_z_distance") == 0;
     auto support_style = config->opt_enum<SupportMaterialStyle>("support_style");
-    for (auto el : { "support_style", "support_base_pattern",
-                    "support_base_pattern_spacing", "support_expansion", "support_angle",
-                    "support_interface_pattern", "support_interface_top_layers",
-                    "bridge_no_support", "max_bridge_length", "support_top_z_distance", "support_bottom_z_distance",
+    for (auto el : { "support_expansion",
+                    "bridge_no_support", "max_bridge_length", "support_top_z_distance",
                      //BBS: add more support params to dependent of enable_support
                     "support_type", "support_on_build_plate_only",
-                    "support_remove_small_overhang","support_interface_not_for_body",
+                    "support_remove_small_overhang",
                     "support_object_xy_distance","support_object_first_layer_gap"/*, "independent_support_layer_height"*/})
         toggle_field(el, have_support_material);
+    toggle_field("support_style", have_support_material && !fins);
+    for (auto el : { "support_base_pattern", "support_base_pattern_spacing", "support_angle",
+                     "support_interface_pattern", "support_interface_top_layers", "support_interface_bottom_layers",
+                     "support_bottom_interface_spacing", "support_bottom_z_distance", "support_interface_not_for_body" })
+        toggle_field(el, have_support_material && (!fins || have_raft));
     toggle_field("support_threshold_angle", have_support_material && is_auto(support_type));
     //toggle_field("support_closing_radius", have_support_material && support_style == smsSnug);
 

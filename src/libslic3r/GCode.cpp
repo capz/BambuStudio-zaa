@@ -6074,7 +6074,8 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
     if( path.role() == erTopSolidInfill )
         _mm3_per_mm *= NOZZLE_CONFIG(top_solid_infill_flow_ratio);
     else if (this->on_first_layer())
-        _mm3_per_mm *= m_config.initial_layer_flow_ratio.value;
+        _mm3_per_mm *= resolve_initial_layer_flow_ratio(m_config.initial_layer_flow_ratio.value,
+                                                       FILAMENT_CONFIG(filament_initial_layer_flow_ratio));
 
     double e_per_mm = m_writer.filament()->e_per_mm3() * _mm3_per_mm;
 

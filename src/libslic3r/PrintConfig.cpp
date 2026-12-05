@@ -295,7 +295,8 @@ static t_config_enum_values s_keys_map_SupportType{
     { "normal(auto)",   stNormalAuto },
     { "tree(auto)", stTreeAuto },
     { "normal(manual)", stNormal },
-    { "tree(manual)", stTree }
+    { "tree(manual)", stTree },
+    { "fins(auto)", stFinsAuto }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SupportType)
 
@@ -1147,11 +1148,12 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("initial_layer_flow_ratio", coFloat);
     def->label = L("Initial layer flow ratio");
-    def->tooltip = L("This factor affects the amount of material for the initial layer");
+    def->tooltip = L("Overrides the filament's initial layer flow ratio when set to a value other than 1. "
+                     "At 1, each filament uses its own initial layer flow ratio.");
     def->min = 0;
     def->max = 2;
     def->mode = comDevelop;
-    def->set_default_value(new ConfigOptionFloat(1));
+    def->set_default_value(new ConfigOptionFloat(default_initial_layer_flow_ratio));
 
     def = this->add("top_one_wall_type", coEnum);
     def->label = L("Only one wall on top surfaces");
@@ -1902,6 +1904,15 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsNullable { 1. });
+
+    def = this->add("filament_initial_layer_flow_ratio", coFloats);
+    def->label = L("Initial layer flow ratio");
+    def->tooltip = L("Scales this filament's extrusion on the initial layer in addition to its regular flow ratio. "
+                     "A process initial layer flow ratio other than 1 overrides this value.");
+    def->min = 0.01;
+    def->max = 2;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats{default_initial_layer_flow_ratio});
 
     def          = this->add("print_flow_ratio", coFloat);
     def->label   = L("Object flow ratio");
@@ -4665,17 +4676,20 @@ void PrintConfigDef::init_fff_params()
     def = this->add("support_type", coEnum);
     def->label = L("Type");
     def->category = L("Support");
-    def->tooltip = L("normal(auto) and tree(auto) is used to generate support automatically. "
-                     "If normal(manual) or tree(manual) is selected, only support enforcers are generated");
+    def->tooltip = L("Normal, tree and fins can be generated automatically. Normal (manual) and tree (manual) "
+                     "generate supports only in enforced areas. Fins are thin breakaway walls printed with the "
+                     "configured support base filament.");
     def->enum_keys_map = &ConfigOptionEnum<SupportType>::get_enum_values();
     def->enum_values.push_back("normal(auto)");
     def->enum_values.push_back("tree(auto)");
     def->enum_values.push_back("normal(manual)");
     def->enum_values.push_back("tree(manual)");
+    def->enum_values.push_back("fins(auto)");
     def->enum_labels.push_back(L("normal(auto)"));
     def->enum_labels.push_back(L("tree(auto)"));
     def->enum_labels.push_back(L("normal(manual)"));
     def->enum_labels.push_back(L("tree(manual)"));
+    def->enum_labels.push_back(L("fins(auto)"));
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionEnum<SupportType>(stNormalAuto));
 
@@ -6702,6 +6716,7 @@ std::set<std::string> print_options_with_variant = {
 
 std::set<std::string> filament_options_with_variant = {
     "filament_flow_ratio",
+    "filament_initial_layer_flow_ratio",
     "filament_max_volumetric_speed",
     "filament_ramming_volumetric_speed",
     "filament_pre_cooling_temperature",
@@ -8601,6 +8616,11 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
             error_message.emplace("filament_flow_ratio", L("invalid value ") + cfg.filament_flow_ratio.serialize());
             break;
         }
+
+    if (std::any_of(cfg.filament_initial_layer_flow_ratio.values.begin(),
+                    cfg.filament_initial_layer_flow_ratio.values.end(),
+                    [](double ratio) { return !std::isfinite(ratio); }))
+        error_message.emplace("filament_initial_layer_flow_ratio", L("Invalid initial layer flow ratio."));
 
     // The following test was commented out after 482841b, see also https://github.com/prusa3d/PrusaSlicer/pull/6743.
     // The backend should now handle this case correctly. I.e., zero default_acceleration behaves as if all others
