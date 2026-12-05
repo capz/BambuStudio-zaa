@@ -12,6 +12,13 @@
 namespace Slic3r {
 namespace GUI {
 
+static bool has_support_ironing_interface(const DynamicPrintConfig &config)
+{
+    return config.opt_int("raft_layers") > 1 ||
+           (config.opt_enum<SupportType>("support_type") != stFinsAuto &&
+            config.opt_bool("enable_support") && config.opt_int("support_interface_top_layers") > 0);
+}
+
 void ConfigManipulation::apply(DynamicPrintConfig* config, DynamicPrintConfig* new_config)
 {
     bool modified = false;
@@ -283,7 +290,9 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
         apply(config, &new_conf);
         is_msg_dlg_already_exist = false;
     }
-    if (config->opt_float("support_ironing_spacing") < 0.05) {
+    const bool has_ironing_support = has_support_ironing_interface(*config);
+    if ((config->opt_enum<SupportType>("support_type") != stFinsAuto || has_ironing_support) &&
+        config->opt_float("support_ironing_spacing") < 0.05) {
         const wxString     msg_text = _(L("Too small support ironing spacing.\nReset to 0.1"));
         MessageDialog      dialog(nullptr, msg_text, "", wxICON_WARNING | wxOK);
         DynamicPrintConfig new_conf = *config;
@@ -295,7 +304,6 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
     }
 
     // the ironing only works with solid interface
-    bool has_ironing_support = config->opt_int("raft_layers") > 1 || (config->opt_bool("enable_support") && config->opt_int("support_interface_top_layers") > 0);
     bool can_ironing_support = config->opt_float("support_interface_spacing") < EPSILON;
     can_ironing_support &= // where the grid alwasy was sparse, not works with ironing!
         config->opt_enum<SupportMaterialInterfacePattern>("support_interface_pattern")
@@ -879,7 +887,7 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
         toggle_line(el, has_ironing);
 
     // has ironingable support interface
-    bool has_ironing_support = config->opt_int("raft_layers") > 1 || (config->opt_bool("enable_support") && config->opt_int("support_interface_top_layers") > 0);
+    const bool has_ironing_support = has_support_ironing_interface(*config);
     toggle_field("enable_support_ironing", has_ironing_support);
     for (auto el : {"support_ironing_pattern", "support_ironing_speed", "support_ironing_flow", "support_ironing_spacing", "support_ironing_direction", "support_ironing_inset"})
         toggle_line(el, config->opt_bool("enable_support_ironing") && has_ironing_support);

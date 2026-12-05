@@ -6927,6 +6927,10 @@ void DynamicPrintConfig::normalize_fdm()
 //BBS:divide normalize_fdm to 2 steps and call them one by one in Print::Apply
 void DynamicPrintConfig::normalize_fdm_1()
 {
+    if (auto *ratios = this->opt<ConfigOptionFloats>("filament_initial_layer_flow_ratio", false);
+        ratios && ratios->values.empty())
+        ratios->values.push_back(default_initial_layer_flow_ratio);
+
     if (this->has("extruder")) {
         int extruder = this->option("extruder")->getInt();
         this->erase("extruder");

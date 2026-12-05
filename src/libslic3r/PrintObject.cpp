@@ -3690,7 +3690,8 @@ void PrintObject::_generate_support_material()
                 L("Fin supports could not be generated for all required overhangs on %s. Choose another support type for this print."),
                 this->model_object()->name);
             BOOST_LOG_TRIVIAL(warning) << warning;
-            this->active_step_add_warning(PrintStateBase::WarningLevel::CRITICAL, warning);
+            this->active_step_add_warning(PrintStateBase::WarningLevel::CRITICAL, warning,
+                                          PrintStateBase::SlicingFinsCoverageIncomplete);
         }
         if (has_raft())
             support_material.generate(*this);

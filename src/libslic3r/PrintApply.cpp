@@ -1417,6 +1417,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
 
     // 1) Synchronize model objects.
     bool print_regions_reshuffled = false;
+    bool fin_neighbors_changed = false;
     if (model.id() != m_model.id()) {
         // Kill everything, initialize from scratch.
         // Stop background processing.
@@ -1499,6 +1500,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     // Do not delete this ModelObject instance.
                     model_object = nullptr;
             if (deleted_any) {
+                fin_neighbors_changed = true;
                 // Delete PrintObjects of the deleted ModelObjects.
                 PrintObjectPtrs print_objects_old = std::move(m_objects);
                 m_objects.clear();
@@ -1603,6 +1605,11 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(model_object)) {
                     t_config_option_keys diff = print_object_status.print_object->config().diff(new_config);
                     if (! diff.empty()) {
+                        fin_neighbors_changed |= std::any_of(diff.begin(), diff.end(), [](const t_config_option_key &key) {
+                            return key == "brim_type" || key == "brim_width" || key == "brim_object_gap" ||
+                                   key == "raft_layers" || key == "raft_expansion" || key == "raft_first_layer_expansion" ||
+                                   key == "enable_support" || key == "enforce_support_layers" || key == "support_type";
+                        });
                         update_apply_status(print_object_status.print_object->invalidate_state_by_config_options(print_object_status.print_object->config(), new_config, diff));
                         print_object_status.print_object->config_apply_only(new_config, diff, true);
                     }
@@ -1734,10 +1741,12 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         }
         print_object_status_db.clear();
 
-        const bool fin_bed_changed = instance_layout_changed ||
+        const bool fin_bed_changed = instance_layout_changed || fin_neighbors_changed ||
             print_diff_set.count("printable_area") || print_diff_set.count("printable_height") ||
             print_diff_set.count("bed_exclude_area") || print_diff_set.count("extruder_printable_area") ||
-            print_diff_set.count("extruder_printable_height");
+            print_diff_set.count("extruder_printable_height") || print_diff_set.count("filament_map") ||
+            print_diff_set.count("filament_map_mode") || print_diff_set.count("nozzle_diameter") ||
+            print_diff_set.count("initial_layer_line_width");
         if (fin_bed_changed)
             for (PrintObject *object : m_objects)
                 if (object->config().support_type.value == stFinsAuto)

@@ -9,6 +9,8 @@
 
 #include "libslic3r/PrintConfig.hpp"
 
+#include <cmath>
+#include <limits>
 #include <regex>
 #include <wx/numformatter.h>
 #include <wx/tooltip.h>
@@ -264,6 +266,9 @@ void Field::get_value_by_opt_type(wxString& str, const bool check_value/* = true
 		}
         double val;
 
+        const auto *previous = boost::any_cast<double>(&m_value);
+        const bool had_previous_value = previous != nullptr;
+        const double previous_value = previous ? *previous : std::numeric_limits<double>::quiet_NaN();
         bool is_na_value = m_opt.nullable && str == na_value();
 
         const char dec_sep = is_decimal_separator_point() ? '.' : ',';
@@ -279,14 +284,25 @@ void Field::get_value_by_opt_type(wxString& str, const bool check_value/* = true
         {
             if (is_na_value)
                 val = ConfigOptionFloatsNullable::nil_value();
-            else if (!str.ToDouble(&val))
+            else if (!str.ToDouble(&val) || !std::isfinite(val))
             {
                 if (!check_value) {
                     m_value.clear();
                     break;
                 }
                 show_error(m_parent, _(L("Invalid numeric.")));
-                set_value(double_to_string(val), true);
+                val = previous_value;
+                if (!had_previous_value || (!std::isfinite(val) && !(m_opt.nullable && std::isnan(val)))) {
+                    if (m_opt.default_value->is_scalar()) {
+                        val = m_opt.default_value->getFloat();
+                    } else {
+                        const auto *defaults = static_cast<const ConfigOptionVector<double> *>(m_opt.default_value.get());
+                        val = defaults->empty() ? std::clamp(0., m_opt.min, m_opt.max) : defaults->get_at(m_opt_idx);
+                    }
+                }
+                set_value(m_opt.nullable && std::isnan(val) ? na_value() : double_to_string(val), false);
+                m_value = val;
+                break;
             }
             if (m_opt.min > val || val > m_opt.max)
             {
