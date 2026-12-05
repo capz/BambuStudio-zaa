@@ -2,13 +2,13 @@
 
 Enable supports in **Process → Support** and select **fins(auto)** under **Type**. Fins are thin walls with widened feet. Where a wall can reach a nearby edge, a short horizontal tine touches the part on a single print layer. The clearance around the wall makes the support easier to break away.
 
-Fins are placed automatically. They use the **Support/raft base** filament selected for the object, including its process default. The existing overhang threshold, painted enforcers and blockers guide placement. Inspect the result in **Preview** before printing.
+Fins are placed automatically. Fin bodies use the object's **Support/raft base** filament. Tines use the configured **Support/raft interface** filament and fall back to the base filament when the interface is set to **Default**. The existing overhang threshold, painted enforcers and blockers guide placement. Inspect the result in **Preview** before printing.
 
 Fins need room to stand on the build plate and reach the overhang. A raft, obstructed footing, narrow opening or a nearby object can prevent placement. If Bambu Studio cannot cover all required overhangs for an object, it discards that object's fins and asks you to select another support type. Choose Normal or Tree and slice again.
 
 ## Sway braces
 
-In Advanced mode, enable **Sway braces** under **Process → Support** while using **fins(auto)**. Studio places tapered, plate-seated ribs beside suitable upright faces of tall parts, including parts that have no overhangs. Each rib grips its face at intervals with single-layer tines. The ribs use the object's **Support/raft base** filament.
+In Advanced mode, enable **Sway braces** under **Process → Support** while using **fins(auto)**. Studio places tapered, plate-seated ribs beside suitable upright faces of tall parts, including parts that have no overhangs. The ribs use the object's **Support/raft base** filament and grip the part with single-layer tines. These tines follow the same interface filament setting as overhang tines.
 
 | Setting | Default | Effect |
 | --- | ---: | --- |

@@ -45,6 +45,17 @@ struct FinWall {
     Polygons coverage;
 };
 
+struct TineMaterial {
+    std::vector<Flow> interface_flows;
+    ExPolygons interface_bed;
+    double interface_height = 0.;
+
+    bool uses_interface() const { return !interface_flows.empty(); }
+    bool printable_at(double print_z) const { return !uses_interface() || print_z <= interface_height + EPSILON; }
+    const Flow &flow(size_t i, const Flow &base_flow) const { return uses_interface() ? interface_flows[i] : base_flow; }
+    const ExPolygons &bed(const ExPolygons &base_bed) const { return uses_interface() ? interface_bed : base_bed; }
+};
+
 void check_cancellation(const PrintObject &object)
 {
     if (object.print()->canceled())
@@ -68,7 +79,7 @@ void append_stroke(Polygons &polygons, const Polyline &line, double radius)
     polygons_append(polygons, stroke(line, radius));
 }
 
-std::optional<size_t> fin_support_extruder(const PrintObject &object)
+std::optional<size_t> fin_support_extruder(const PrintObject &object, int filament)
 {
     const Print &print = *object.print();
     const auto &config = print.config();
@@ -78,7 +89,6 @@ std::optional<size_t> fin_support_extruder(const PrintObject &object)
 
     // Automatic mapping is resolved after support generation.
     const FilamentMapMode mode = print.get_filament_map_mode();
-    const int filament = object.config().support_filament.value;
     if (filament > 0 && size_t(filament) <= config.filament_map.size() &&
         (mode == fmmManual || mode == fmmNozzleManual)) {
         const size_t extruder = print.get_extruder_id(filament - 1);
@@ -86,6 +96,17 @@ std::optional<size_t> fin_support_extruder(const PrintObject &object)
             return extruder;
     }
     return std::nullopt;
+}
+
+double fin_printable_height(const PrintConfig &config, std::optional<size_t> extruder)
+{
+    double height = config.printable_height.value;
+    const auto &limits = config.extruder_printable_height.values;
+    const bool known_limit = extruder && *extruder < limits.size();
+    for (size_t i = 0; i < limits.size(); ++i)
+        if ((!known_limit || i == *extruder) && limits[i] > 0.)
+            height = std::min(height, limits[i]);
+    return height;
 }
 
 double neighbor_margin(const PrintObject &neighbor)
@@ -183,16 +204,20 @@ double layer_clearance(const PrintObjectConfig &config, bool first_layer)
     return scale_(std::max(wall_clearance, requested));
 }
 
-Flow fin_layer_flow(const PrintObject &object, const Layer &layer, bool first_layer, std::optional<size_t> extruder)
+Flow fin_layer_flow(const PrintObject &object, const Layer &layer, bool first_layer,
+                   std::optional<size_t> extruder, FlowRole role)
 {
-    if (!extruder)
+    if (!extruder) {
+        if (role == frSupportMaterialInterface)
+            return support_material_interface_flow(&object, float(layer.height));
         return first_layer ? support_material_1st_layer_flow(&object, float(layer.height)) :
                              support_material_flow(&object, float(layer.height));
+    }
 
     const PrintConfig &print_config = object.print()->config();
     const auto &support_width = first_layer && print_config.initial_layer_line_width.value > 0 ?
         print_config.initial_layer_line_width : object.config().support_line_width;
-    return Flow::new_from_config_width(frSupportMaterial, support_width.value > 0 ? support_width : object.config().line_width,
+    return Flow::new_from_config_width(role, support_width.value > 0 ? support_width : object.config().line_width,
         float(print_config.nozzle_diameter.get_at(*extruder)), float(layer.height));
 }
 
@@ -215,11 +240,28 @@ Polylines wall_paths(const Line &run, const Vec2d &normal, const Flow &flow, con
     return paths;
 }
 
-// Find the first side surface in reach of the bead. The centerline stays
-// outside the part, with only the round end of the bead touching the surface.
-void add_tines(WallLayer &wall, const Vec2d &normal, double width, double spacing,
-    const Layer &layer, const Polygons &blockers, const ExPolygons &bed, const Polygons &occupied)
+bool add_tine(WallLayer &wall, Polyline tine, double width, const Layer &layer, const ExPolygons &bed,
+              const Polygons &blockers, const Polygons &occupied, const Polygons *previous_support)
 {
+    // A separate interface tool may print first on this layer. Anchor its
+    // starting point to support already printed on the layer below.
+    if (previous_support && !contains(*previous_support, tine.front()))
+        return false;
+    Polygons footprint = stroke(tine, 0.5 * width);
+    if (!diff(footprint, bed).empty() || overlaps(footprint, blockers) || overlaps(footprint, occupied) ||
+        area(intersection(layer.lslices, footprint)) > 0.18 * width * width)
+        return false;
+    wall.paths.push_back(std::move(tine));
+    polygons_append(wall.footprint, std::move(footprint));
+    return true;
+}
+
+// The centerline stays outside the part and the round end touches the surface.
+void add_tines(WallLayer &wall, const Vec2d &normal, double body_width, const Flow &tine_flow,
+    const Layer &layer, const Polygons &blockers, const ExPolygons &bed, const Polygons &occupied, const Polygons *previous_support)
+{
+    const double width = tine_flow.scaled_width();
+    const double min_length = 0.35 * scale_(tine_flow.spacing());
     const auto add_side = [&](Point a, Point b, const Vec2d &outward) {
         const double length = (b - a).cast<double>().norm();
         for (double pos = 0.5 * scale_(tine_pitch); pos < length; pos += scale_(tine_pitch)) {
@@ -233,17 +275,11 @@ void add_tines(WallLayer &wall, const Vec2d &normal, double width, double spacin
             if (contacts.empty() || distance <= 0.5 * width)
                 continue;
 
-            const Point root = displaced(edge, outward, 0.35 * width);
+            const Point root = displaced(edge, outward, 0.35 * body_width);
             const Point tip = displaced(edge, outward, distance - 0.45 * width);
-            if ((tip - root).cast<double>().dot(outward) < 0.35 * spacing)
+            if ((tip - root).cast<double>().dot(outward) < min_length)
                 continue;
-            Polyline tine(root, tip);
-            Polygons footprint = stroke(tine, 0.5 * width);
-            if (!diff(footprint, bed).empty() || overlaps(footprint, blockers) || overlaps(footprint, occupied) ||
-                area(intersection(layer.lslices, footprint)) > 0.18 * width * width)
-                continue;
-            wall.paths.push_back(std::move(tine));
-            polygons_append(wall.footprint, std::move(footprint));
+            add_tine(wall, Polyline(root, tip), width, layer, bed, blockers, occupied, previous_support);
         }
     };
     const Line left(wall.paths[wall.paths.size() - 2].front(), wall.paths[wall.paths.size() - 2].back());
@@ -254,7 +290,7 @@ void add_tines(WallLayer &wall, const Vec2d &normal, double width, double spacin
 
 FinWall build_wall(const PrintObject &object, const Line &run, size_t top, const std::vector<Flow> &flows,
     const ExPolygons &bed, const FinSupportRegions &regions, const std::vector<AcceptedLayer> &accepted,
-    const std::vector<FinWall> &in_region)
+    const std::vector<FinWall> &in_region, const TineMaterial &tines)
 {
     const Vec2d heading = (run.b - run.a).cast<double>().normalized();
     const Vec2d normal(-heading.y(), heading.x());
@@ -290,8 +326,9 @@ FinWall build_wall(const PrintObject &object, const Line &run, size_t top, const
             overlaps(plan.footprint, blockers))
             return {};
 
-        if (i > 0 && !tip && layer.print_z + EPSILON >= next_tine_z) {
-            add_tines(plan, normal, width, scale_(flow.spacing()), layer, blockers, bed, occupied);
+        if (i > 0 && !tip && layer.print_z + EPSILON >= next_tine_z && tines.printable_at(layer.print_z)) {
+            const Polygons *previous_support = tines.uses_interface() ? &wall.layers.back().footprint : nullptr;
+            add_tines(plan, normal, width, tines.flow(i, flow), layer, blockers, tines.bed(bed), occupied, previous_support);
             next_tine_z = layer.print_z + tine_pitch;
         }
         wall.layers.push_back(std::move(plan));
@@ -307,26 +344,28 @@ bool sufficiently_covered(const ExPolygon &region, const Polygons &covered, doub
     return area(missed) <= 0.1 * region.area() && offset_ex(missed, -0.5 * bead_width).empty();
 }
 
-void append_wall(AcceptedLayer &accepted, WallLayer &&wall, const Flow &flow)
+void append_wall(AcceptedLayer &accepted, WallLayer &&wall, const Flow &flow, const TineMaterial &tines, size_t layer)
 {
     polygons_append(accepted.footprint, std::move(wall.footprint));
-    const bool has_tines = wall.body_path_count < wall.paths.size();
+    const bool ordered = wall.body_path_count < wall.paths.size() && !tines.uses_interface();
     ExtrusionEntityCollection ordered_wall;
     ordered_wall.no_sort = true;
-    ExtrusionEntityCollection &fills = has_tines ? ordered_wall : accepted.fills;
+    ExtrusionEntityCollection &fills = ordered ? ordered_wall : accepted.fills;
+    const auto tine_role = tines.uses_interface() ? erSupportMaterialInterface : erSupportMaterial;
+    const auto &tine_flow = tines.flow(layer, flow);
     for (size_t i = 0; i < wall.paths.size(); ++i) {
         if (i < wall.body_path_count) {
             ExtrusionPath path(erSupportMaterial, flow.mm3_per_mm(), flow.width(), flow.height());
             path.polyline = std::move(wall.paths[i]);
             fills.append(std::move(path));
         } else {
-            ExtrusionPathOriented tine(erSupportMaterial, flow.mm3_per_mm(), flow.width(), flow.height());
+            ExtrusionPathOriented tine(tine_role, tine_flow.mm3_per_mm(), tine_flow.width(), tine_flow.height());
             tine.polyline = std::move(wall.paths[i]);
             fills.append(std::move(tine));
         }
     }
-    // Lay the wall before its tines, then print the tines root to tip.
-    if (has_tines)
+    // Keep a single-material wall and its tines together in printing order.
+    if (ordered)
         accepted.fills.append(std::move(ordered_wall));
 }
 
@@ -381,23 +420,9 @@ Polygon sway_outline(const Line &rail, const Vec2d &outward, double half_width, 
                     displaced(end, across, half_width), displaced(start, across, half_width)});
 }
 
-bool add_sway_tine(WallLayer &section, const Point &surface, const Point &root, const Vec2d &outward, double width,
-                   const Layer &layer, const ExPolygons &bed, const Polygons &blockers, const Polygons &occupied)
-{
-    Polyline tine(root, displaced(surface, outward, 0.45 * width));
-    Polygons footprint = stroke(tine, 0.5 * width);
-    if (!diff(footprint, bed).empty() || overlaps(footprint, blockers) || overlaps(footprint, occupied) ||
-        area(intersection(layer.lslices, footprint)) > 0.18 * width * width)
-        return false;
-
-    section.paths.push_back(std::move(tine));
-    polygons_append(section.footprint, std::move(footprint));
-    return true;
-}
-
 std::vector<WallLayer> build_sway_rib(const PrintObject &object, const SwaySite &site, const SwaySettings &settings,
     const std::vector<Flow> &flows, const ExPolygons &bed, const FinSupportRegions &regions,
-    const std::vector<AcceptedLayer> &accepted, double height_limit)
+    const std::vector<AcceptedLayer> &accepted, double height_limit, const TineMaterial &tines)
 {
     const auto layers = object.layers();
     size_t top = site.face_top;
@@ -480,11 +505,16 @@ std::vector<WallLayer> build_sway_rib(const PrintObject &object, const SwaySite 
         if (!foot && layer.print_z + EPSILON >= next_tine) {
             ++planned_tines;
             next_tine += settings.tine_spacing;
-            const Point root = displaced(start, site.outward, 0.3 * width);
-            if (face_aligned[i] && add_sway_tine(section, edge_positions[i], root, site.outward, width,
-                                                layer, bed, blockers, occupied)) {
-                ++placed_tines;
-                first_grip = std::min(first_grip, layer.print_z);
+            if (face_aligned[i] && tines.printable_at(layer.print_z)) {
+                const double tine_width = tines.flow(i, flows[i]).scaled_width();
+                const Point root = displaced(start, site.outward, 0.3 * width);
+                const Point tip = displaced(edge_positions[i], site.outward, 0.45 * tine_width);
+                const Polygons *previous_support = tines.uses_interface() ? &rib.back().footprint : nullptr;
+                if ((root - tip).cast<double>().dot(site.outward) > 0. &&
+                    add_tine(section, Polyline(root, tip), tine_width, layer, tines.bed(bed), blockers, occupied, previous_support)) {
+                    ++placed_tines;
+                    first_grip = std::min(first_grip, layer.print_z);
+                }
             }
         }
         rib.push_back(std::move(section));
@@ -498,7 +528,8 @@ std::vector<WallLayer> build_sway_rib(const PrintObject &object, const SwaySite 
 }
 
 void add_sway_braces(const PrintObject &object, const std::vector<Flow> &flows, const ExPolygons &bed,
-                     const FinSupportRegions &regions, std::vector<AcceptedLayer> &accepted, double height_limit)
+                     const FinSupportRegions &regions, std::vector<AcceptedLayer> &accepted, double height_limit,
+                     const TineMaterial &tines)
 {
     const auto &config = object.config();
     const SwaySettings settings{config.support_sway_brace_grip_from.value, config.support_sway_brace_tine_spacing.value,
@@ -550,11 +581,11 @@ void add_sway_braces(const PrintObject &object, const std::vector<Flow> &flows, 
                     if (offset <= 0. || offset >= 1.)
                         continue;
                     const SwaySite site{lerp(face->a, face->b, offset), outward, i};
-                    auto rib = build_sway_rib(object, site, settings, flows, bed, regions, accepted, height_limit);
+                    auto rib = build_sway_rib(object, site, settings, flows, bed, regions, accepted, height_limit, tines);
                     if (rib.empty())
                         continue;
                     for (size_t z = 0; z < rib.size(); ++z)
-                        append_wall(accepted[z], std::move(rib[z]), flows[z]);
+                        append_wall(accepted[z], std::move(rib[z]), flows[z], tines, z);
                     fitted = true;
                     break;
                 }
@@ -578,7 +609,10 @@ bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &re
     // object layer grid starting at the bed.
     if (layers.empty() || layers.front()->bottom_z() > EPSILON)
         return !overhangs;
-    const auto extruder = fin_support_extruder(object);
+    const auto &config = object.config();
+    const int base_filament = config.support_filament.value;
+    const int interface_filament = config.support_interface_filament.value;
+    const auto extruder = fin_support_extruder(object, base_filament);
     const ExPolygons bed = available_bed(object, extruder);
     if (bed.empty())
         return !overhangs;
@@ -586,20 +620,25 @@ bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &re
     std::vector<Flow> flows;
     flows.reserve(layers.size());
     for (size_t i = 0; i < layers.size(); ++i)
-        flows.push_back(fin_layer_flow(object, *layers[i], i == 0, extruder));
+        flows.push_back(fin_layer_flow(object, *layers[i], i == 0, extruder, frSupportMaterial));
+    const auto &print_config = object.print()->config();
+    const double height_limit = fin_printable_height(print_config, extruder);
+    TineMaterial tines;
+    std::optional<size_t> interface_extruder;
+    if (interface_filament > 0 && interface_filament != base_filament) {
+        interface_extruder = fin_support_extruder(object, interface_filament);
+        tines.interface_bed = available_bed(object, interface_extruder);
+        tines.interface_height = fin_printable_height(print_config, interface_extruder);
+        tines.interface_flows.reserve(layers.size());
+        for (const Layer *layer : layers)
+            tines.interface_flows.push_back(fin_layer_flow(object, *layer, false, interface_extruder, frSupportMaterialInterface));
+    }
     std::vector<AcceptedLayer> accepted(layers.size());
     std::vector<Polygons> coverage_by_layer(layers.size());
     size_t projected_layers = 0;
     Polygons lower_keepout;
     double seat_margin = 0.;
-    const double z_gap = std::max(0., object.config().support_top_z_distance.value);
-    const auto &print_config = object.print()->config();
-    const auto &height_limits = print_config.extruder_printable_height.values;
-    double height_limit = print_config.printable_height.value;
-    const bool known_limit = extruder && *extruder < height_limits.size();
-    for (size_t i = 0; i < height_limits.size(); ++i)
-        if ((!known_limit || i == *extruder) && height_limits[i] > 0.)
-            height_limit = std::min(height_limit, height_limits[i]);
+    const double z_gap = std::max(0., config.support_top_z_distance.value);
 
     for (size_t i = 1; i < regions.overhangs.size(); ++i) {
         check_cancellation(object);
@@ -670,7 +709,7 @@ bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &re
                             if (clear.length() < std::max(scale_(1.2), 3. * width))
                                 continue;
                             FinWall wall = build_wall(object, Line(clear.front(), clear.back()), top, flows,
-                                                      bed, regions, accepted, walls);
+                                                      bed, regions, accepted, walls, tines);
                             if (wall.layers.empty())
                                 continue;
                             polygons_append(trial_coverage, wall.coverage);
@@ -687,12 +726,15 @@ bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &re
             covered = union_(trial_coverage);
             for (FinWall &wall : walls)
                 for (size_t z = 0; z < wall.layers.size(); ++z)
-                    append_wall(accepted[z], std::move(wall.layers[z]), flows[z]);
+                    append_wall(accepted[z], std::move(wall.layers[z]), flows[z], tines, z);
         }
     }
 
-    if (sway_braces)
-        add_sway_braces(object, flows, available_bed(object, extruder, true), regions, accepted, height_limit);
+    if (sway_braces) {
+        if (tines.uses_interface())
+            tines.interface_bed = available_bed(object, interface_extruder, true);
+        add_sway_braces(object, flows, available_bed(object, extruder, true), regions, accepted, height_limit, tines);
+    }
     check_cancellation(object);
     int support_layer_id = 0;
     for (size_t i = 0; i < accepted.size(); ++i) {
