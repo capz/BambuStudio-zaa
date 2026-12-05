@@ -1,0 +1,34 @@
+name: Set up CMake
+description: Install the pinned CMake release used by the macOS and Windows builds
+
+runs:
+  using: composite
+  steps:
+    - name: Install CMake on macOS
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        version=3.31.0
+        archive="cmake-$version-macos-universal.tar.gz"
+        cd "$RUNNER_TEMP"
+        curl --fail --show-error --silent --location --retry 3 \
+          "https://github.com/Kitware/CMake/releases/download/v$version/$archive" -o "$archive"
+        echo "50d5b9f370e71c8eee87c123b7fb9272caf2bf2b372ea7c9423f10f1cd52813b  $archive" | shasum -a 256 -c -
+        tar -xzf "$archive"
+        echo "$RUNNER_TEMP/cmake-$version-macos-universal/CMake.app/Contents/bin" >> "$GITHUB_PATH"
+
+    - name: Install CMake on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $version = '3.31.0'
+        $archive = "cmake-$version-windows-x86_64.zip"
+        $archivePath = Join-Path $env:RUNNER_TEMP $archive
+        Invoke-WebRequest "https://github.com/Kitware/CMake/releases/download/v$version/$archive" `
+          -OutFile $archivePath -MaximumRetryCount 3
+        $checksum = (Get-FileHash -Algorithm SHA256 $archivePath).Hash
+        if ($checksum -ne 'f4b499f71cf44115a1d711d4867da3c6bd2f3f4d7121c213ace979757640385c') {
+          throw 'CMake archive checksum did not match'
+        }
+        Expand-Archive -LiteralPath $archivePath -DestinationPath $env:RUNNER_TEMP
+        Join-Path $env:RUNNER_TEMP "cmake-$version-windows-x86_64\bin" | Add-Content -Path $env:GITHUB_PATH -Encoding utf8
