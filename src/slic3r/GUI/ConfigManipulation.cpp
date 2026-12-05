@@ -846,6 +846,15 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_field("support_threshold_angle", have_support_material && is_auto(support_type));
     //toggle_field("support_closing_radius", have_support_material && support_style == smsSnug);
 
+    const bool sway_braces_available = fins && config->opt_bool("enable_support");
+    toggle_line("support_sway_braces", fins);
+    toggle_field("support_sway_braces", sway_braces_available);
+    const bool sway_braces_enabled = sway_braces_available && config->opt_bool("support_sway_braces");
+    for (const char *key : { "support_sway_brace_grip_from", "support_sway_brace_tine_spacing", "support_sway_brace_depth" }) {
+        toggle_line(key, fins);
+        toggle_field(key, sway_braces_enabled);
+    }
+
     bool support_is_tree = config->opt_bool("enable_support") && is_tree(support_type);
     for (auto el : {"tree_support_branch_angle", "tree_support_branch_distance", "tree_support_branch_diameter", "tree_support_branch_diameter_angle"})
         toggle_field(el, support_is_tree);

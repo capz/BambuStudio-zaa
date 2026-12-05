@@ -1608,7 +1608,8 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                         fin_neighbors_changed |= std::any_of(diff.begin(), diff.end(), [](const t_config_option_key &key) {
                             return key == "brim_type" || key == "brim_width" || key == "brim_object_gap" ||
                                    key == "raft_layers" || key == "raft_expansion" || key == "raft_first_layer_expansion" ||
-                                   key == "enable_support" || key == "enforce_support_layers" || key == "support_type";
+                                   key == "enable_support" || key == "enforce_support_layers" || key == "support_type" ||
+                                   key == "support_sway_braces";
                         });
                         update_apply_status(print_object_status.print_object->invalidate_state_by_config_options(print_object_status.print_object->config(), new_config, diff));
                         print_object_status.print_object->config_apply_only(new_config, diff, true);

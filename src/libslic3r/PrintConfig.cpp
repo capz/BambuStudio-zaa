@@ -633,6 +633,45 @@ PrintConfigDef::PrintConfigDef()
     assign_printer_technology_to_unknown(this->options, ptFFF);
     this->init_sla_params();
     assign_printer_technology_to_unknown(this->options, ptSLA);
+
+    // Keep new options after the existing definitions to preserve serialized option IDs.
+    auto *def = this->add("support_sway_braces", coBool);
+    def->label = L("Sway braces");
+    def->category = L("Support");
+    def->tooltip = L("Automatically brace tall parts along upright sides with tapered ribs and breakaway tines.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("support_sway_brace_grip_from", coFloat);
+    def->label = L("Brace grip from");
+    def->category = L("Support");
+    def->tooltip = L("Height above the build plate where brace tines can start touching the part. At zero, tines can start just above the brace foot.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->max = 2000;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("support_sway_brace_tine_spacing", coFloat);
+    def->label = L("Brace tine spacing");
+    def->category = L("Support");
+    def->tooltip = L("Vertical spacing between brace tines. Closer tines hold the part at more points and can leave more marks.");
+    def->sidetext = L("mm");
+    def->min = 2;
+    def->max = 30;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(6.));
+
+    def = this->add("support_sway_brace_depth", coPercent);
+    def->label = L("Brace depth");
+    def->category = L("Support");
+    def->tooltip = L("How far the brace extends outward at the build plate as a percentage of its height. Clearance limits placement, and the rib depth is capped at 60 mm.");
+    def->sidetext = "%";
+    def->min = 5;
+    def->max = 50;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(15.));
+    assign_printer_technology_to_unknown(this->options, ptFFF);
 }
 
 void PrintConfigDef::init_common_params()
@@ -8625,6 +8664,10 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
                     cfg.filament_initial_layer_flow_ratio.values.end(),
                     [](double ratio) { return !std::isfinite(ratio); }))
         error_message.emplace("filament_initial_layer_flow_ratio", L("Invalid initial layer flow ratio."));
+
+    for (const char *key : { "support_sway_brace_grip_from", "support_sway_brace_tine_spacing", "support_sway_brace_depth" })
+        if (!std::isfinite(cfg.option(key)->getFloat()))
+            error_message.emplace(key, L("Invalid sway brace value."));
 
     // The following test was commented out after 482841b, see also https://github.com/prusa3d/PrusaSlicer/pull/6743.
     // The backend should now handle this case correctly. I.e., zero default_acceleration behaves as if all others

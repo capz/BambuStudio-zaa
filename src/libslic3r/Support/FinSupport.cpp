@@ -19,6 +19,16 @@ constexpr double wall_clearance = 0.2;
 constexpr double foot_height = 0.8;
 constexpr double tine_pitch = 3.;
 
+// Gridfins Sway braces use different faces and clearances from the overhang walls.
+constexpr double sway_min_face_height = 30.;
+constexpr double sway_top_gap = 1.;
+constexpr double sway_clearance = 1.;
+constexpr double sway_foot_height = 0.6;
+constexpr double sway_foot_margin = 3.;
+constexpr double sway_max_lean = 0.5773502692; // Tangent of 30 degrees.
+constexpr double sway_face_alignment = 0.8660254038; // Cosine of 30 degrees.
+constexpr double sway_max_tine_span = 1.5;
+
 struct WallLayer {
     Polylines paths;
     Polygons footprint;
@@ -90,9 +100,34 @@ double neighbor_margin(const PrintObject &neighbor)
     return std::max(fin_pitch, brim + raft + base + wall_clearance);
 }
 
+bool uses_sway_braces(const PrintObject &object)
+{
+    return object.config().support_sway_braces.value && object.config().support_type.value == stFinsAuto &&
+        object.config().enable_support.value && !object.has_raft() && object.height() >= scale_(sway_min_face_height);
+}
+
+Polygons limit_sway_bed(const Polygons &bed, const Point &neighbor)
+{
+    if (bed.empty() || neighbor == Point(0, 0))
+        return {};
+
+    // Print objects can generate supports concurrently. Leave air at a shared
+    // dividing line so two neighboring copies cannot place intersecting ribs.
+    const Vec2d outward = neighbor.cast<double>().normalized();
+    const Vec2d across(-outward.y(), outward.x());
+    const Point center = displaced(lerp(Point(0, 0), neighbor, 0.5), outward, -scale_(0.5 * sway_clearance));
+    const BoundingBox bounds = get_extents(bed);
+    const double extent = bounds.size().cast<double>().norm() + (bounds.center() - center).cast<double>().norm() + 1.;
+    const Point left = displaced(center, across, extent);
+    const Point right = displaced(center, across, -extent);
+    Polygon partition({left, right, displaced(right, outward, -extent), displaced(left, outward, -extent)});
+    partition.make_counter_clockwise();
+    return intersection(bed, Polygons{std::move(partition)});
+}
+
 // Each copy shares toolpaths, so a wall must fit under every instance's
 // transform. Leave breathing room around neighboring objects and their fins.
-ExPolygons available_bed(const PrintObject &object, std::optional<size_t> extruder)
+ExPolygons available_bed(const PrintObject &object, std::optional<size_t> extruder, bool for_sway_braces = false)
 {
     const Print &print = *object.print();
     const PrintConfig &config = print.config();
@@ -130,6 +165,8 @@ ExPolygons available_bed(const PrintObject &object, std::optional<size_t> extrud
                 const BoundingBox bbox = other->bounding_box();
                 BoundingBox padded(bbox.min + delta - margin, bbox.max + delta + margin);
                 neighbors.push_back(padded.polygon());
+                if (for_sway_braces && uses_sway_braces(*other))
+                    local_bed = limit_sway_bed(local_bed, delta);
             }
         }
         ExPolygons local = diff_ex(local_bed, union_(neighbors));
@@ -293,21 +330,258 @@ void append_wall(AcceptedLayer &accepted, WallLayer &&wall, const Flow &flow)
         accepted.fills.append(std::move(ordered_wall));
 }
 
+struct SwaySettings {
+    double grip_from;
+    double tine_spacing;
+    double depth_ratio;
+};
+
+struct SwaySite {
+    Point face;
+    Vec2d outward;
+    size_t face_top;
+};
+
+Vec2d contour_normal(const Line &edge, bool counterclockwise)
+{
+    const Vec2d normal = edge.normal().cast<double>();
+    return counterclockwise ? normal : -normal;
+}
+
+std::optional<Point> find_sway_face(const Layer &layer, const Point &position, const Vec2d &outward, double reach)
+{
+    const Line probe(displaced(position, outward, -reach), displaced(position, outward, reach));
+    std::optional<Point> closest;
+    for (const ExPolygon &slice : layer.lslices) {
+        const Polygon &contour = slice.contour;
+        const bool counterclockwise = contour.is_counter_clockwise();
+        const Points &points = contour.points;
+        for (size_t i = 0; i < points.size(); ++i) {
+            const Line edge(points[i], points[(i + 1) % points.size()]);
+            const Vec2d normal = contour_normal(edge, counterclockwise);
+            Point crossing;
+            if (normal.dot(outward) < sway_face_alignment * normal.norm() || !probe.intersection(edge, &crossing))
+                continue;
+            const double distance = (crossing - position).cast<double>().norm();
+            if (!closest || distance < reach) {
+                closest = crossing;
+                reach = distance;
+            }
+        }
+    }
+    return closest;
+}
+
+Polygon sway_outline(const Line &rail, const Vec2d &outward, double half_width, double end_clearance)
+{
+    const Vec2d across(-outward.y(), outward.x());
+    const Point start = displaced(rail.a, outward, -end_clearance);
+    const Point end = displaced(rail.b, outward, end_clearance);
+    return Polygon({displaced(start, across, -half_width), displaced(end, across, -half_width),
+                    displaced(end, across, half_width), displaced(start, across, half_width)});
+}
+
+bool add_sway_tine(WallLayer &section, const Point &surface, const Point &root, const Vec2d &outward, double width,
+                   const Layer &layer, const ExPolygons &bed, const Polygons &blockers, const Polygons &occupied)
+{
+    Polyline tine(root, displaced(surface, outward, 0.45 * width));
+    Polygons footprint = stroke(tine, 0.5 * width);
+    if (!diff(footprint, bed).empty() || overlaps(footprint, blockers) || overlaps(footprint, occupied) ||
+        area(intersection(layer.lslices, footprint)) > 0.18 * width * width)
+        return false;
+
+    section.paths.push_back(std::move(tine));
+    polygons_append(section.footprint, std::move(footprint));
+    return true;
+}
+
+std::vector<WallLayer> build_sway_rib(const PrintObject &object, const SwaySite &site, const SwaySettings &settings,
+    const std::vector<Flow> &flows, const ExPolygons &bed, const FinSupportRegions &regions,
+    const std::vector<AcceptedLayer> &accepted, double height_limit)
+{
+    const auto layers = object.layers();
+    size_t top = site.face_top;
+    const double top_limit = std::min(height_limit, layers[top]->print_z - sway_top_gap);
+    while (top > 0 && layers[top]->print_z > top_limit + EPSILON)
+        --top;
+    const double height = layers[top]->print_z;
+    if (height < sway_min_face_height - sway_top_gap - EPSILON || settings.grip_from >= height)
+        return {};
+    const double clearance = std::max(layer_clearance(object.config(), false), layer_clearance(object.config(), true));
+    if (clearance + scale_(0.01) > scale_(sway_max_tine_span))
+        return {};
+
+    // Trace an upright face from the top down. If the part recedes, keep the
+    // brace standing on the plate and count only rows with a real contact.
+    std::vector<Point> edge_positions(top + 1);
+    std::vector<bool> face_aligned(top + 1);
+    Point position = site.face;
+    double face_height = 0.;
+    for (size_t i = site.face_top + 1; i-- > 0;) {
+        if (i % 32 == 0)
+            check_cancellation(object);
+        const double rise = i < site.face_top ? layers[i + 1]->slice_z - layers[i]->slice_z : layers[i]->height;
+        const double reach = scale_(std::min(sway_max_lean * rise + 0.01, 0.45 * flows[i].spacing()));
+        const auto surface = find_sway_face(*layers[i], position, site.outward, reach);
+        if (surface) {
+            position = *surface;
+            face_height += layers[i]->height;
+        }
+        if (i <= top) {
+            edge_positions[i] = position;
+            face_aligned[i] = surface.has_value();
+        }
+    }
+    if (face_height + EPSILON < sway_min_face_height)
+        return {};
+
+    const Vec2d across(-site.outward.y(), site.outward.x());
+    const double depth_at_bed = std::clamp(height * settings.depth_ratio, 8., 60.);
+    const double thickness = scale_(std::min(2.4, 1.2 + 0.004 * height));
+    const Polygons no_blockers;
+    std::vector<WallLayer> rib;
+    rib.reserve(top + 1);
+    double next_tine = std::max(settings.grip_from, sway_foot_height + 0.5);
+    double first_grip = height;
+    size_t planned_tines = 0;
+    size_t placed_tines = 0;
+    for (size_t i = 0; i <= top; ++i) {
+        if (i % 32 == 0)
+            check_cancellation(object);
+        const Layer &layer = *layers[i];
+        const double width = flows[i].scaled_width();
+        const double spacing = scale_(flows[i].spacing());
+        const bool foot = i == 0 || layer.print_z <= sway_foot_height + EPSILON;
+        const double margin = foot ? sway_foot_margin : 0.;
+        const double taper = layer.bottom_z() / height;
+        const double depth = scale_(depth_at_bed + taper * (4. - depth_at_bed) + margin);
+        const double face_offset = 0.5 * width + clearance + scale_(0.01);
+        const Point start = displaced(edge_positions[i], site.outward, face_offset);
+        const Line rail(start, displaced(start, site.outward, depth));
+        const int paths = std::max(2, int(std::round((thickness + 2. * scale_(margin)) / spacing)));
+        const double outer_rail = 0.5 * (paths - 1) * spacing;
+        const double half_width = outer_rail + 0.5 * width;
+        const Polygons &blockers = i < regions.blockers.size() ? regions.blockers[i] : no_blockers;
+        const Polygons &occupied = accepted[i].footprint;
+        WallLayer section;
+        section.footprint = {sway_outline(rail, site.outward, half_width, 0.5 * width)};
+        if (!diff(section.footprint, bed).empty() || overlaps(section.footprint, blockers) ||
+            !intersection(layer.lslices, Polygons{sway_outline(rail, site.outward, half_width + clearance, 0.5 * width + clearance)}).empty() ||
+            overlaps(occupied, Polygons{sway_outline(rail, site.outward, half_width + scale_(sway_clearance),
+                                                     0.5 * width + scale_(sway_clearance))}))
+            return {};
+
+        section.paths.reserve(paths + 1);
+        for (int j = 0; j < paths; ++j) {
+            const double offset = j * spacing - outer_rail;
+            section.paths.emplace_back(displaced(rail.a, across, offset), displaced(rail.b, across, offset));
+        }
+        section.body_path_count = section.paths.size();
+        if (!foot && layer.print_z + EPSILON >= next_tine) {
+            ++planned_tines;
+            next_tine += settings.tine_spacing;
+            const Point root = displaced(start, site.outward, 0.3 * width);
+            if (face_aligned[i] && add_sway_tine(section, edge_positions[i], root, site.outward, width,
+                                                layer, bed, blockers, occupied)) {
+                ++placed_tines;
+                first_grip = std::min(first_grip, layer.print_z);
+            }
+        }
+        rib.push_back(std::move(section));
+    }
+
+    // Reject a largely unattached rib even when its base fits on the plate.
+    const double stilt = first_grip - std::max(sway_foot_height, settings.grip_from);
+    if (placed_tines < 3 || placed_tines < 0.3 * planned_tines || stilt > std::min(40., 0.4 * height) + EPSILON)
+        return {};
+    return rib;
+}
+
+void add_sway_braces(const PrintObject &object, const std::vector<Flow> &flows, const ExPolygons &bed,
+                     const FinSupportRegions &regions, std::vector<AcceptedLayer> &accepted, double height_limit)
+{
+    const auto &config = object.config();
+    const SwaySettings settings{config.support_sway_brace_grip_from.value, config.support_sway_brace_tine_spacing.value,
+                               config.support_sway_brace_depth.value / 100.};
+    if (!(settings.grip_from >= 0. && settings.grip_from <= 2000. &&
+          settings.tine_spacing >= 2. && settings.tine_spacing <= 30. &&
+          settings.depth_ratio >= 0.05 && settings.depth_ratio <= 0.5) || bed.empty())
+        return;
+
+    const auto layers = object.layers();
+    const double min_face_top = std::max(sway_min_face_height, 0.4 * layers.back()->print_z);
+    double next_face_height = std::min(height_limit + sway_top_gap, layers.back()->print_z);
+    const double sample_step = std::max(5., (next_face_height - min_face_top) / 8.);
+    std::vector<Vec2d> directions;
+    for (size_t i = layers.size(); i-- > 0 && directions.size() < 4;) {
+        const Layer &layer = *layers[i];
+        if (layer.print_z + EPSILON < min_face_top)
+            break;
+        if (layer.print_z > next_face_height + EPSILON)
+            continue;
+        check_cancellation(object);
+        next_face_height = layer.print_z - sample_step;
+
+        Lines faces;
+        for (const ExPolygon &slice : layer.lslices) {
+            const bool counterclockwise = slice.contour.is_counter_clockwise();
+            for (Line edge : slice.contour.lines()) {
+                if (edge.length() < std::max(scale_(2.), 3. * flows[i].scaled_width()))
+                    continue;
+                if (!counterclockwise)
+                    edge.reverse();
+                faces.push_back(edge);
+            }
+        }
+        const auto widest = faces.begin() + std::min<size_t>(32, faces.size());
+        std::partial_sort(faces.begin(), widest, faces.end(), [](const Line &a, const Line &b) { return a.length() > b.length(); });
+        for (auto face = faces.begin(); face != widest && directions.size() < 4; ++face) {
+            const Vec2d outward = face->normal().cast<double>().normalized();
+            if (std::any_of(directions.begin(), directions.end(), [&](const Vec2d &direction) { return direction.dot(outward) > 0.5 + EPSILON; }))
+                continue;
+
+            const double length = face->length();
+            const int columns = std::clamp(int(std::round(length / scale_(100.))), 1, 4);
+            bool fitted = false;
+            for (int column = 0; column < columns; ++column) {
+                const double position = (column + 0.5) / columns;
+                for (double nudge : {0., 3., -3., 6., -6.}) {
+                    const double offset = position + scale_(nudge) / length;
+                    if (offset <= 0. || offset >= 1.)
+                        continue;
+                    const SwaySite site{lerp(face->a, face->b, offset), outward, i};
+                    auto rib = build_sway_rib(object, site, settings, flows, bed, regions, accepted, height_limit);
+                    if (rib.empty())
+                        continue;
+                    for (size_t z = 0; z < rib.size(); ++z)
+                        append_wall(accepted[z], std::move(rib[z]), flows[z]);
+                    fitted = true;
+                    break;
+                }
+            }
+            if (fitted)
+                directions.push_back(outward);
+        }
+    }
+}
+
 } // namespace
 
 bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &regions)
 {
-    if (std::all_of(regions.overhangs.begin(), regions.overhangs.end(), [](const Polygons &p) { return p.empty(); }))
+    const bool overhangs = std::any_of(regions.overhangs.begin(), regions.overhangs.end(), [](const Polygons &p) { return !p.empty(); });
+    const bool sway_braces = uses_sway_braces(object);
+    if (!overhangs && !sway_braces)
         return true;
     const auto layers = object.layers();
     // This generator seats the walls on the build plate, so it needs an
     // object layer grid starting at the bed.
     if (layers.empty() || layers.front()->bottom_z() > EPSILON)
-        return false;
+        return !overhangs;
     const auto extruder = fin_support_extruder(object);
     const ExPolygons bed = available_bed(object, extruder);
     if (bed.empty())
-        return false;
+        return !overhangs;
 
     std::vector<Flow> flows;
     flows.reserve(layers.size());
@@ -417,6 +691,8 @@ bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &re
         }
     }
 
+    if (sway_braces)
+        add_sway_braces(object, flows, available_bed(object, extruder, true), regions, accepted, height_limit);
     check_cancellation(object);
     int support_layer_id = 0;
     for (size_t i = 0; i < accepted.size(); ++i) {
