@@ -89,8 +89,10 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
             brew install automake texinfo nasm yasm x264
-            if brew list --versions zstd >/dev/null; then
+            if [[ -L "$(brew --prefix)/bin/zstd" ]]; then
                 brew unlink zstd
+                # Restore the compression tool before the cache save step.
+                trap 'brew link zstd' EXIT
             fi
             for attempt in 1 2 3; do
                 if ./BuildMac.sh -d -x -a "$BUILD_ARCH" -t 10.15 -1; then
