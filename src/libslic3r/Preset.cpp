@@ -399,6 +399,14 @@ void Preset::normalize(DynamicPrintConfig &config)
         // BBS
         size_t n = (filament_diameter == nullptr) ? 1 : filament_diameter->values.size();
         const auto &defaults = FullPrintConfig::defaults();
+
+        // Older presets can list several variants while inheriting only one default flow ratio.
+        constexpr auto initial_layer_flow_key = "filament_initial_layer_flow_ratio";
+        const auto *variants = config.option<ConfigOptionStrings>("filament_extruder_variant", false);
+        if (auto *ratios = config.option<ConfigOptionFloats>(initial_layer_flow_key, false);
+            ratios && variants && ratios->size() < variants->size())
+            ratios->resize(variants->size(), defaults.option(initial_layer_flow_key));
+
         for (const std::string &key : Preset::filament_options()) {
             if (key == "compatible_prints" || key == "compatible_printers")
                 continue;
