@@ -7,6 +7,7 @@
 #include "slic3r/GUI/GLToolbar.hpp"
 #include "libslic3r/Print.hpp"
 #include "../Utils/HelioDragon.hpp"
+#include <algorithm>
 #include <imgui/imgui_internal.h>
 #include <GL/glew.h>
 namespace
@@ -532,7 +533,12 @@ namespace Slic3r
                 std::vector<std::string> color_opt = print.config().option<ConfigOptionStrings>("filament_colour")->values;
                 std::vector<std::string> type_opt = print.config().option<ConfigOptionStrings>("filament_type")->values;
                 std::vector<unsigned char> support_filament_opt = print.config().option<ConfigOptionBools>("filament_is_support")->values;
+                const size_t filament_metadata_count = std::min({
+                    filament_maps.size(), color_opt.size(), type_opt.size(), support_filament_opt.size() });
                 for (auto extruder_id : m_extruder_ids) {
+                    // A loaded toolpath may use filaments outside the current print configuration.
+                    if (extruder_id >= filament_metadata_count)
+                        continue;
                     if (filament_maps[extruder_id] == 1) {
                         m_left_extruder_filament.push_back({ type_opt[extruder_id], color_opt[extruder_id], extruder_id, (bool)(support_filament_opt[extruder_id]) });
                     }

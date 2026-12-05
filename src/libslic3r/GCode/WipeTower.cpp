@@ -1810,6 +1810,7 @@ void WipeTower::set_extruder(size_t idx, const PrintConfig& config)
     m_filpar.push_back(FilamentParameters());
 
     m_filpar[idx].material = config.filament_type.get_at(idx);
+    m_filpar[idx].initial_layer_flow_ratio = config.filament_initial_layer_flow_ratio.get_at(idx);
     m_filpar[idx].is_soluble = config.filament_soluble.get_at(idx);
     // BBS
     m_filpar[idx].is_support = config.filament_is_support.get_at(idx);
@@ -2490,13 +2491,14 @@ void WipeTower::toolchange_Wipe(
 	const box_coordinates  &cleaning_box,
 	float wipe_length)
 {
-	// Increase flow on first layer, slow down print.
-    writer.set_extrusion_flow(m_extrusion_flow * (is_first_layer() ? m_first_layer_flow_ratio : 1.f))
+    const float flow_ratio = is_first_layer() ? float(resolve_initial_layer_flow_ratio(
+        m_first_layer_flow_ratio, m_filpar[m_current_tool].initial_layer_flow_ratio)) : 1.f;
+    writer.set_extrusion_flow(m_extrusion_flow * flow_ratio)
 		  .append("; CP TOOLCHANGE WIPE\n");
 
     // BBS: add the note for gcode-check, when the flow changed, the width should follow the change
     if (is_first_layer()) {
-        writer.append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Width) + std::to_string(m_first_layer_flow_ratio * m_perimeter_width) + "\n");
+        writer.append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Width) + std::to_string(flow_ratio * m_perimeter_width) + "\n");
     }
 
 	const float& xl = cleaning_box.ld.x();
@@ -3889,14 +3891,16 @@ WipeTower::ToolChangeResult WipeTower::finish_block_solid(const WipeTowerBlock &
 
 void WipeTower::toolchange_wipe_new(WipeTowerWriter &writer, const box_coordinates &cleaning_box, float wipe_length,bool solid_tool_toolchange)
 {
-    writer.set_extrusion_flow(m_extrusion_flow * (is_first_layer() ? m_first_layer_flow_ratio : 1.f))
+    const float flow_ratio = is_first_layer() ? float(resolve_initial_layer_flow_ratio(
+        m_first_layer_flow_ratio, m_filpar[m_current_tool].initial_layer_flow_ratio)) : 1.f;
+    writer.set_extrusion_flow(m_extrusion_flow * flow_ratio)
           .append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::CP_TOOLCHANGE_WIPE) + " CT" + std::to_string(solid_tool_toolchange) + "\n");
     if (!m_nozzle_change_result.gcode.empty())
         writer.change_analyzer_line_width(m_perimeter_width);
 
     // BBS: add the note for gcode-check, when the flow changed, the width should follow the change
     if (is_first_layer()) {
-        writer.append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Width) + std::to_string(m_first_layer_flow_ratio * m_perimeter_width) + "\n");
+        writer.append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Width) + std::to_string(flow_ratio * m_perimeter_width) + "\n");
     }
 
     //if (solid_tool_toolchange && m_filpar[m_current_tool].filament_tower_interface_print_temp != m_filpar[m_current_tool].nozzle_temperature)
@@ -4169,7 +4173,7 @@ void WipeTower::set_nozzle_last_layer_id()
     }
 }
 
-void WipeTower::set_first_layer_flow_ratio(const float flow_ratio)
+void WipeTower::set_first_layer_flow_ratio(double flow_ratio)
 {
     m_first_layer_flow_ratio = flow_ratio;
 }

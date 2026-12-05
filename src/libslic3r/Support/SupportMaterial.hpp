@@ -9,6 +9,8 @@
 #include "SupportParameters.hpp"
 namespace Slic3r {
 
+struct FinSupportRegions;
+
 class PrintObject;
 class PrintConfig;
 class PrintObjectConfig;
@@ -70,6 +72,7 @@ public:
 	// New support layers will be added to the object,
 	// with extrusion paths and islands filled in for each support layer.
 	void 		generate(PrintObject &object);
+    bool        generate_fins(PrintObject &object) const;
 
 private:
 	std::vector<Polygons> buildplate_covered(const PrintObject &object) const;
@@ -77,7 +80,8 @@ private:
 	// Generate top contact layers supporting overhangs.
 	// For a soluble interface material synchronize the layer heights with the object, otherwise leave the layer height undefined.
 	// If supports over bed surface only are requested, don't generate contact layers over an object.
-	SupportGeneratorLayersPtr top_contact_layers(const PrintObject &object, const std::vector<Polygons> &buildplate_covered, SupportGeneratorLayerStorage &layer_storage) const;
+    SupportGeneratorLayersPtr top_contact_layers(const PrintObject &object, const std::vector<Polygons> &buildplate_covered,
+        SupportGeneratorLayerStorage &layer_storage, FinSupportRegions *fin_regions = nullptr) const;
 
 	// Generate bottom contact layers supporting the top contact layers.
 	// For a soluble interface material synchronize the layer heights with the object, 

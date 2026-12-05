@@ -2832,6 +2832,10 @@ void TabPrint::build()
         optgroup->append_single_option_line("support_on_build_plate_only");
         optgroup->append_single_option_line("support_critical_regions_only");
         optgroup->append_single_option_line("support_remove_small_overhang");
+        optgroup->append_single_option_line("support_sway_braces");
+        optgroup->append_single_option_line("support_sway_brace_grip_from");
+        optgroup->append_single_option_line("support_sway_brace_tine_spacing");
+        optgroup->append_single_option_line("support_sway_brace_depth");
         //optgroup->append_single_option_line("enforce_support_layers");
 
         optgroup = page->new_optgroup(L("Raft"), L"param_raft");
@@ -3920,6 +3924,7 @@ void TabFilament::build()
         optgroup->append_single_option_line("filament_diameter");
         optgroup->append_single_option_line("filament_adhesiveness_category", "parameter/prime-tower#adhesiveness");
         optgroup->append_single_option_line("filament_flow_ratio", "", 0);
+        optgroup->append_single_option_line("filament_initial_layer_flow_ratio", "", 0);
         optgroup->append_single_option_line("enable_pressure_advance");
         optgroup->append_single_option_line("pressure_advance");
         optgroup->append_single_option_line("filament_density");

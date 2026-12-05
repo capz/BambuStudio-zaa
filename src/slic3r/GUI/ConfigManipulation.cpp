@@ -12,6 +12,13 @@
 namespace Slic3r {
 namespace GUI {
 
+static bool has_support_ironing_interface(const DynamicPrintConfig &config)
+{
+    return config.opt_int("raft_layers") > 1 ||
+           (config.opt_enum<SupportType>("support_type") != stFinsAuto &&
+            config.opt_bool("enable_support") && config.opt_int("support_interface_top_layers") > 0);
+}
+
 void ConfigManipulation::apply(DynamicPrintConfig* config, DynamicPrintConfig* new_config)
 {
     bool modified = false;
@@ -283,7 +290,9 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
         apply(config, &new_conf);
         is_msg_dlg_already_exist = false;
     }
-    if (config->opt_float("support_ironing_spacing") < 0.05) {
+    const bool has_ironing_support = has_support_ironing_interface(*config);
+    if ((config->opt_enum<SupportType>("support_type") != stFinsAuto || has_ironing_support) &&
+        config->opt_float("support_ironing_spacing") < 0.05) {
         const wxString     msg_text = _(L("Too small support ironing spacing.\nReset to 0.1"));
         MessageDialog      dialog(nullptr, msg_text, "", wxICON_WARNING | wxOK);
         DynamicPrintConfig new_conf = *config;
@@ -295,7 +304,6 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
     }
 
     // the ironing only works with solid interface
-    bool has_ironing_support = config->opt_int("raft_layers") > 1 || (config->opt_bool("enable_support") && config->opt_int("support_interface_top_layers") > 0);
     bool can_ironing_support = config->opt_float("support_interface_spacing") < EPSILON;
     can_ironing_support &= // where the grid alwasy was sparse, not works with ironing!
         config->opt_enum<SupportMaterialInterfacePattern>("support_interface_pattern")
@@ -818,20 +826,34 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     bool have_support_material = config->opt_bool("enable_support") || have_raft;
     // BBS
     SupportType support_type = config->opt_enum<SupportType>("support_type");
-    bool have_support_interface = config->opt_int("support_interface_top_layers") > 0 || config->opt_int("support_interface_bottom_layers") > 0;
+    const bool fins = support_type == stFinsAuto;
+    const bool have_support_interface = (!fins || have_raft) &&
+        (config->opt_int("support_interface_top_layers") > 0 || config->opt_int("support_interface_bottom_layers") > 0);
     bool have_support_soluble = have_support_material && config->opt_float("support_top_z_distance") == 0;
     auto support_style = config->opt_enum<SupportMaterialStyle>("support_style");
-    for (auto el : { "support_style", "support_base_pattern",
-                    "support_base_pattern_spacing", "support_expansion", "support_angle",
-                    "support_interface_pattern", "support_interface_top_layers",
-                    "bridge_no_support", "max_bridge_length", "support_top_z_distance", "support_bottom_z_distance",
+    for (auto el : { "support_expansion",
+                    "bridge_no_support", "max_bridge_length", "support_top_z_distance",
                      //BBS: add more support params to dependent of enable_support
                     "support_type", "support_on_build_plate_only",
-                    "support_remove_small_overhang","support_interface_not_for_body",
+                    "support_remove_small_overhang",
                     "support_object_xy_distance","support_object_first_layer_gap"/*, "independent_support_layer_height"*/})
         toggle_field(el, have_support_material);
+    toggle_field("support_style", have_support_material && !fins);
+    for (auto el : { "support_base_pattern", "support_base_pattern_spacing", "support_angle",
+                     "support_interface_pattern", "support_interface_top_layers", "support_interface_bottom_layers",
+                     "support_bottom_interface_spacing", "support_bottom_z_distance", "support_interface_not_for_body" })
+        toggle_field(el, have_support_material && (!fins || have_raft));
     toggle_field("support_threshold_angle", have_support_material && is_auto(support_type));
     //toggle_field("support_closing_radius", have_support_material && support_style == smsSnug);
+
+    const bool sway_braces_available = fins && config->opt_bool("enable_support");
+    toggle_line("support_sway_braces", fins);
+    toggle_field("support_sway_braces", sway_braces_available);
+    const bool sway_braces_enabled = sway_braces_available && config->opt_bool("support_sway_braces");
+    for (const char *key : { "support_sway_brace_grip_from", "support_sway_brace_tine_spacing", "support_sway_brace_depth" }) {
+        toggle_line(key, fins);
+        toggle_field(key, sway_braces_enabled);
+    }
 
     bool support_is_tree = config->opt_bool("enable_support") && is_tree(support_type);
     for (auto el : {"tree_support_branch_angle", "tree_support_branch_distance", "tree_support_branch_diameter", "tree_support_branch_diameter_angle"})
@@ -874,7 +896,7 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
         toggle_line(el, has_ironing);
 
     // has ironingable support interface
-    bool has_ironing_support = config->opt_int("raft_layers") > 1 || (config->opt_bool("enable_support") && config->opt_int("support_interface_top_layers") > 0);
+    const bool has_ironing_support = has_support_ironing_interface(*config);
     toggle_field("enable_support_ironing", has_ironing_support);
     for (auto el : {"support_ironing_pattern", "support_ironing_speed", "support_ironing_flow", "support_ironing_spacing", "support_ironing_direction", "support_ironing_inset"})
         toggle_line(el, config->opt_bool("enable_support_ironing") && has_ironing_support);

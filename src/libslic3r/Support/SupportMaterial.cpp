@@ -4,6 +4,7 @@
 #include "Layer.hpp"
 #include "Print.hpp"
 #include "SupportMaterial.hpp"
+#include "FinSupport.hpp"
 #include "SupportCommon.hpp"
 #include "Geometry.hpp"
 #include "Point.hpp"
@@ -1373,7 +1374,8 @@ static inline ExPolygons detect_overhangs(
     Polygons overhang_polygons;
 
     // BBS.
-    const bool   auto_normal_support = object_config.support_type.value == stNormalAuto;
+    const bool   auto_normal_support = object_config.support_type.value == stNormalAuto ||
+                                       object_config.support_type.value == stFinsAuto;
     const bool   buildplate_only = ! annotations.buildplate_covered.empty();
     // If user specified a custom angle threshold, convert it to radians.
     // Zero means automatic overhang detection.
@@ -2087,8 +2089,19 @@ static OverhangCluster* add_overhang(std::vector<OverhangCluster>& clusters, ExP
 // Generate top contact layers supporting overhangs.
 // For a soluble interface material synchronize the layer heights with the object, otherwise leave the layer height undefined.
 // If supports over bed surface only are requested, don't generate contact layers over an object.
+bool PrintObjectSupportMaterial::generate_fins(PrintObject &object) const
+{
+    FinSupportRegions regions;
+    SupportGeneratorLayerStorage unused_storage;
+    this->top_contact_layers(object, this->buildplate_covered(object), unused_storage, &regions);
+    if (object.print()->canceled())
+        throw CanceledException();
+    return generate_fin_support_walls(object, regions);
+}
+
 SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
-    const PrintObject &object, const std::vector<Polygons> &buildplate_covered, SupportGeneratorLayerStorage &layer_storage) const
+    const PrintObject &object, const std::vector<Polygons> &buildplate_covered, SupportGeneratorLayerStorage &layer_storage,
+    FinSupportRegions *fin_regions) const
 {
 #ifdef SLIC3R_DEBUG
     static int iRun = 0;
@@ -2098,7 +2111,8 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
 
     // BBS: tree support is selected so normal supports need not be generated.
     // Note we still need to go through the following steps if support is disabled but raft is enabled.
-    if (m_object_config->enable_support.value && (m_object_config->support_type.value != stNormalAuto && m_object_config->support_type.value != stNormal)) {
+    const bool fins = m_object_config->support_type.value == stFinsAuto;
+    if (m_object_config->enable_support.value && is_tree(m_object_config->support_type.value)) {
         return SupportGeneratorLayersPtr();
     }
 
@@ -2114,13 +2128,20 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
     // If having a raft, start with 0th layer, otherwise with 1st layer.
     // Note that layer_id < layer->id when raft_layers > 0 as the layer->id incorporates the raft layers.
     // So layer_id == 0 means first object layer and layer->id == 0 means first print layer if there are no explicit raft layers.
-    size_t num_layers = this->has_support() ? object.layer_count() : 1;
+    // A normal generation pass on an object using Fins only generates a requested raft.
+    size_t num_layers = this->has_support() && (!fins || fin_regions) ? object.layer_count() : 1;
+    if (fin_regions)
+        for (const Layer *layer : object.layers()) {
+            layer->sharp_tails.clear();
+            layer->sharp_tails_height.clear();
+            layer->cantilevers.clear();
+        }
     // For each overhang layer, two supporting layers may be generated: One for the overhangs extruded with a bridging flow, 
     // and the other for the overhangs extruded with a normal flow.
     contact_out.assign(num_layers * 2, nullptr);
 
     std::vector<ExPolygons> overhangs_per_layers(num_layers);
-    size_t layer_id_start = this->has_raft() ? 0 : 1;
+    size_t layer_id_start = this->has_raft() && !fin_regions ? 0 : 1;
      // main part of overhang detection can be parallel
     tbb::parallel_for(tbb::blocked_range<size_t>(layer_id_start, num_layers),
         [&](const tbb::blocked_range<size_t>& range) {
@@ -2302,6 +2323,9 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
     if (object.print()->canceled())
         return SupportGeneratorLayersPtr();
 
+    if (fin_regions)
+        fin_regions->overhangs.resize(num_layers);
+
     for (size_t layer_id = layer_id_start; layer_id < num_layers; layer_id++) {
         const Layer& layer = *object.layers()[layer_id];
         Polygons            overhang_polygons = to_polygons(overhangs_per_layers[layer_id]);
@@ -2314,6 +2338,14 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
                 , iRun
 #endif // SLIC3R_DEBUG
             );
+
+        if (fin_regions) {
+            overhang_polygons = intersection(layer.lslices, overhang_polygons);
+            if (!annotations.blockers_layers.empty())
+                overhang_polygons = diff(overhang_polygons, annotations.blockers_layers[layer_id]);
+            fin_regions->overhangs[layer_id] = std::move(overhang_polygons);
+            continue;
+        }
 
         // Now apply the contact areas to the layer where they need to be made.
         if (!contact_polygons.empty() || !overhang_polygons.empty()) {
@@ -2342,6 +2374,11 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
                 }
             }
         }
+    }
+
+    if (fin_regions) {
+        fin_regions->blockers = std::move(annotations.blockers_layers);
+        return {};
     }
 
     // Compress contact_out, remove the nullptr items.
@@ -3147,7 +3184,7 @@ void PrintObjectSupportMaterial::trim_support_layers_by_object(
 
                     bool is_overlap = is_layers_overlap(support_layer, object_layer);
                     for (const ExPolygon& expoly : object_layer.lslices) {
-                        // BBS
+    // BBS
                         bool is_sharptail = overlaps({ expoly }, object_layer.sharp_tails);
                         coordf_t trimming_offset = is_sharptail ? scale_(sharp_tail_xy_gap) :
                                                    is_overlap ? gap_xy_scaled :
