@@ -29,6 +29,8 @@ jobs:
     name: Build Deps
     if: inputs.build-deps-only || inputs.valid-cache != true
     runs-on: ${{ inputs.os }}
+    outputs:
+      dependency-artifact-id: ${{ steps.upload_mac.outputs.artifact-id || steps.upload_windows.outputs.artifact-id || steps.upload_ubuntu.outputs.artifact-id }}
     env:
       date:
     steps:
@@ -75,7 +77,7 @@ jobs:
             cmake --build . --parallel --config Release --target deps
 
       - name: pack deps on Windows
-        if: runner.os == 'Windows' && !inputs.release-version
+        if: runner.os == 'Windows'
         working-directory: ${{ github.workspace }}
         run: Compress-Archive -Path "${{ github.workspace }}\deps\build\BambuStudio_dep\*" -DestinationPath "${{ github.workspace }}\deps\build\BambuStudio_dep_win64_${{ env.date }}_vs2022.zip"
         shell: pwsh
@@ -90,12 +92,21 @@ jobs:
             if brew list --versions zstd >/dev/null; then
                 brew unlink zstd
             fi
-            ./BuildMac.sh -d -x -a "$BUILD_ARCH" -t 10.15 -1
+            for attempt in 1 2 3; do
+                if ./BuildMac.sh -d -x -a "$BUILD_ARCH" -t 10.15 -1; then
+                    break
+                fi
+                if [[ "$attempt" == 3 ]]; then
+                    exit 1
+                fi
+                echo "::warning::macOS dependency build attempt $attempt failed. Retrying in 15 seconds."
+                sleep 15
+            done
             cd "deps/build/$BUILD_ARCH"
             find . -mindepth 1 -maxdepth 1 ! -name 'BambuStudio_deps' -exec rm -rf {} +
 
       - name: pack deps on Macos
-        if: runner.os == 'macOS' && !inputs.release-version
+        if: runner.os == 'macOS'
         working-directory: ${{ github.workspace }}
         run: |
           cd ${{ github.workspace }}/deps
@@ -111,31 +122,43 @@ jobs:
             ./BuildLinux.sh -dfr
 
       - name: Pack Ubuntu dependencies
-        if: runner.os == 'Linux' && !inputs.release-version
+        if: runner.os == 'Linux'
         working-directory: ${{ github.workspace }}/deps/build
         run: tar -czvf BambuStudio_dep_${{ inputs.os }}_$(date +"%Y%m%d").tar.gz destdir
 
       # Upload Artifacts
       - name: Upload Mac ${{ inputs.arch }} artifacts
-        if: runner.os == 'macOS' && !inputs.release-version
+        id: upload_mac
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@v6
         with:
           name: BambuStudio_dep_mac_${{ inputs.arch }}_${{ env.date }}
           path: ${{ github.workspace }}/deps/BambuStudio_dep_mac_${{ inputs.arch }}*.tar.gz
+          if-no-files-found: error
+          retention-days: ${{ inputs.release-version && 2 || 0 }}
+          overwrite: true
 
       - name: Upload Windows artifacts
-        if: runner.os == 'Windows' && !inputs.release-version
+        id: upload_windows
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v6
         with:
           name: BambuStudio_dep_win64_${{ env.date }}
           path: ${{ github.workspace }}/deps/build/BambuStudio_dep*.zip
+          if-no-files-found: error
+          retention-days: ${{ inputs.release-version && 2 || 0 }}
+          overwrite: true
 
       - name: Upload Ubuntu artifacts
-        if: ${{ !env.ACT && runner.os == 'Linux' && !inputs.release-version }}
+        id: upload_ubuntu
+        if: ${{ !env.ACT && runner.os == 'Linux' }}
         uses: actions/upload-artifact@v6
         with:
           name: BambuStudio_dep_${{ inputs.os }}_${{ env.date }}
           path: ${{ github.workspace }}/deps/build/BambuStudio_dep_${{ inputs.os }}_*.tar.gz
+          if-no-files-found: error
+          retention-days: ${{ inputs.release-version && 2 || 0 }}
+          overwrite: true
 
   build_Bambu:
     name: Build BambuStudio
@@ -148,6 +171,7 @@ jobs:
     with:
       cache-key: ${{ inputs.cache-key }}
       cache-path: ${{ inputs.cache-path }}
+      dependency-artifact-id: ${{ needs.build_deps.outputs.dependency-artifact-id }}
       os: ${{ inputs.os }}
       arch: ${{ inputs.arch }}
       source-ref: ${{ inputs.source-ref }}

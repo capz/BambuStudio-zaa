@@ -7,6 +7,8 @@ on:
       cache-path:
         required: true
         type: string
+      dependency-artifact-id:
+        type: string
       os:
         required: true
         type: string
@@ -29,12 +31,45 @@ jobs:
           ref: ${{ inputs.source-ref }}
           lfs: 'true'
 
-      - name: load cached deps
-        uses: actions/cache@v5
+      - name: Restore cached dependencies
+        if: inputs.dependency-artifact-id == ''
+        uses: actions/cache/restore@v5
         with:
           path: ${{ inputs.cache-path }}
           key: ${{ inputs.cache-key }}
           fail-on-cache-miss: true
+
+      - name: Download dependencies from this run
+        if: inputs.dependency-artifact-id != ''
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ inputs.dependency-artifact-id }}
+          path: ${{ runner.temp }}/bambu-dependencies
+          merge-multiple: true
+
+      - name: Unpack Windows dependencies
+        if: inputs.dependency-artifact-id != '' && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          DEPS_PATH: ${{ inputs.cache-path }}
+        run: |
+          $archives = @(Get-ChildItem "$env:RUNNER_TEMP/bambu-dependencies" -Filter '*.zip' -File)
+          if ($archives.Count -ne 1) { throw 'Expected one Windows dependency archive' }
+          Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $env:DEPS_PATH
+
+      - name: Unpack macOS or Linux dependencies
+        if: inputs.dependency-artifact-id != '' && runner.os != 'Windows'
+        shell: bash
+        env:
+          DEPS_DIR: ${{ runner.os == 'macOS' && 'deps' || 'deps/build' }}
+        run: |
+          archives=("$RUNNER_TEMP/bambu-dependencies/"*.tar.gz)
+          if [[ "${#archives[@]}" != 1 || ! -f "${archives[0]}" ]]; then
+            echo 'Expected one dependency archive' >&2
+            exit 1
+          fi
+          mkdir -p "$DEPS_DIR"
+          tar -xzf "${archives[0]}" -C "$DEPS_DIR"
 
       - name: Set the package version
         env:
