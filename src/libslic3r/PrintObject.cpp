@@ -1169,6 +1169,10 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "support_on_build_plate_only"
             || opt_key == "support_critical_regions_only"
             || opt_key == "support_remove_small_overhang"
+            || opt_key == "support_sway_braces"
+            || opt_key == "support_sway_brace_grip_from"
+            || opt_key == "support_sway_brace_tine_spacing"
+            || opt_key == "support_sway_brace_depth"
             || opt_key == "enforce_support_layers"
             || opt_key == "support_filament"
             || opt_key == "support_line_width"
@@ -3683,7 +3687,19 @@ void PrintObject::combine_infill()
 
 void PrintObject::_generate_support_material()
 {
-    if (is_tree(m_config.support_type.value)) {
+    if (m_config.support_type.value == stFinsAuto) {
+        PrintObjectSupportMaterial support_material(this, m_slicing_params);
+        if (has_support() && !support_material.generate_fins(*this)) {
+            const std::string warning = Slic3r::format(
+                L("Fin supports could not be generated for all required overhangs on %s. Choose another support type for this print."),
+                this->model_object()->name);
+            BOOST_LOG_TRIVIAL(warning) << warning;
+            this->active_step_add_warning(PrintStateBase::WarningLevel::CRITICAL, warning,
+                                          PrintStateBase::SlicingFinsCoverageIncomplete);
+        }
+        if (has_raft())
+            support_material.generate(*this);
+    } else if (is_tree(m_config.support_type.value)) {
         TreeSupport tree_support(*this, m_slicing_params);
         tree_support.throw_on_cancel = [this]() { this->throw_if_canceled(); };
         tree_support.generate();

@@ -22,10 +22,10 @@
 #include <cstring>
 #include <iostream>
 #include <math.h>
+#include <mutex>
 
 #if defined(__linux__) || defined(__LINUX__)
 #include <condition_variable>
-#include <mutex>
 #include <boost/thread.hpp>
 //add json logic
 #include "nlohmann/json.hpp"
@@ -209,6 +209,13 @@ typedef struct _sliced_info {
     std::vector<std::string> upward_compatibility_taint;
 }sliced_info_t;
 std::vector<PrintBase::SlicingStatus> g_slicing_warnings;
+static std::mutex slicing_warnings_mutex;
+
+static void collect_slicing_warning(const PrintBase::SlicingStatus &status)
+{
+    std::lock_guard<std::mutex> lock(slicing_warnings_mutex);
+    g_slicing_warnings.push_back(status);
+}
 
 #if defined(__linux__) || defined(__LINUX__)
 #define PIPE_BUFFER_SIZE 512
@@ -396,7 +403,7 @@ cli_callback_mgr_t g_cli_callback_mgr;
 void cli_status_callback(const PrintBase::SlicingStatus& slicing_status)
 {
     if (slicing_status.warning_step != -1) {
-        g_slicing_warnings.push_back(slicing_status);
+        collect_slicing_warning(slicing_status);
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": percent=%1%, warning_step=%2%, message=%3%, message_type=%4%, flag=%5%")
             %slicing_status.percent %slicing_status.warning_step %slicing_status.text %(int)(slicing_status.message_type) %slicing_status.flags;
     }
@@ -408,7 +415,7 @@ void cli_status_callback(const PrintBase::SlicingStatus& slicing_status)
 void default_status_callback(const PrintBase::SlicingStatus& slicing_status)
 {
     if (slicing_status.warning_step != -1) {
-        g_slicing_warnings.push_back(slicing_status);
+        collect_slicing_warning(slicing_status);
     }
     BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(": percent=%1%, warning_step=%2%, message=%3%, message_type=%4%")%slicing_status.percent %slicing_status.warning_step %slicing_status.text %(int)(slicing_status.message_type);
 
@@ -3311,6 +3318,14 @@ int CLI::run(int argc, char **argv)
         }
 
         std::vector<int> old_self_indice= filament_self_index_opt->values;
+        // The project can predate this option. Fill its missing variants before
+        // applying individual profiles so an omitted slot never borrows slot one's ratio.
+        constexpr auto initial_layer_flow_key = "filament_initial_layer_flow_ratio";
+        auto &project_initial_layer_ratios =
+            m_print_config.option<ConfigOptionFloats>(initial_layer_flow_key, true)->values;
+        if (project_initial_layer_ratios.size() < old_self_indice.size())
+            project_initial_layer_ratios.resize(old_self_indice.size(), default_initial_layer_flow_ratio);
+
         int old_self_indice_size = old_self_indice.size();
         int k = -1, current_filament = 0;
         for (size_t i = 0; i < old_self_indice_size; i++) {
@@ -3384,6 +3399,10 @@ int CLI::run(int argc, char **argv)
             std::vector<int> new_variant_indice;
             int new_variant_count = new_variant_opt->size(), old_variant_count = old_variant_counts[filament_index - 1];
             new_variant_indice.resize(new_variant_count, -1);
+            auto &initial_layer_ratios = config.option<ConfigOptionFloats>(initial_layer_flow_key, true)->values;
+            const double profile_ratio = initial_layer_ratios.empty() ?
+                default_initial_layer_flow_ratio : initial_layer_ratios.front();
+            initial_layer_ratios.resize(new_variant_count, profile_ratio);
 
             for (int i = 0; i < new_variant_count; i++)
             {
@@ -6749,14 +6768,26 @@ int CLI::run(int argc, char **argv)
                                     }
 
                                     //check the warnings
-                                    if (!g_slicing_warnings.empty())
                                     {
-                                        for (unsigned int i = 0; i < g_slicing_warnings.size(); i++)
+                                        std::vector<PrintBase::SlicingStatus> slicing_warnings;
                                         {
-                                            PrintBase::SlicingStatus& status = g_slicing_warnings[i];
+                                            std::lock_guard<std::mutex> lock(slicing_warnings_mutex);
+                                            slicing_warnings.swap(g_slicing_warnings);
+                                        }
+                                        bool has_fins_warning = false;
+                                        for (const PrintBase::SlicingStatus &status : slicing_warnings)
+                                        {
                                             if ((status.warning_step != -1) && (status.message_type != PrintStateBase::SlicingDefaultNotification))
                                             {
-                                                sliced_plate_info.warning_message = status.text;
+                                                if (status.message_type == PrintStateBase::SlicingFinsCoverageIncomplete) {
+                                                    if (!has_fins_warning)
+                                                        sliced_plate_info.warning_message = status.text;
+                                                    else
+                                                        sliced_plate_info.warning_message += "\n" + status.text;
+                                                    has_fins_warning = true;
+                                                } else if (!has_fins_warning) {
+                                                    sliced_plate_info.warning_message = status.text;
+                                                }
 
                                                 if (status.warning_level == PrintStateBase::WarningLevel::NON_CRITICAL) {
                                                     BOOST_LOG_TRIVIAL(warning) << "plate "<< index+1<< ": found NON_CRITICAL slicing warnings: "<<status.text <<std::endl;
@@ -6776,7 +6807,6 @@ int CLI::run(int argc, char **argv)
                                                 }
                                             }
                                         }
-                                        g_slicing_warnings.clear();
                                     }
                                     sliced_plate_info.triangle_count = plate_triangle_counts[index];
 

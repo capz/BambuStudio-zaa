@@ -334,6 +334,8 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             //|| opt_key == "z_offset") {
             steps.emplace_back(psWipeTower);
             steps.emplace_back(psSkirtBrim);
+        } else if (opt_key == "filament_initial_layer_flow_ratio") {
+            steps.emplace_back(psWipeTower);
         } else if (opt_key == "filament_soluble"
                 || opt_key == "filament_is_support"
                 || opt_key == "filament_printable"
@@ -1205,6 +1207,15 @@ StringObjectException Print::validate(StringObjectException *warning, Polygons* 
         }
     }
 
+    if (m_config.print_sequence == PrintSequence::ByObject) {
+        // Sequential clearance currently includes model hulls only, not the
+        // tapered ribs. Check every object, including multiple instances of one object.
+        for (const PrintObject *object : m_objects)
+            if (object->config().enable_support && object->config().support_type == stFinsAuto && object->config().support_sway_braces)
+                return {L("Sway braces are not supported with the \"By object\" print sequence. Disable Sway braces or select \"By layer\"."),
+                        object, "support_sway_braces"};
+    }
+
     if (m_config.print_sequence == PrintSequence::ByObject && m_objects.size() > 1) {
         if (m_config.timelapse_type == TimelapseType::tlSmooth)
             return {L("Smooth mode of timelapse is not supported when \"by object\" sequence is enabled.")};
@@ -1802,8 +1813,13 @@ void Print::process(std::unordered_map<std::string, long long>* slice_time, bool
     for (PrintObject *obj : m_objects)
         obj->clear_shared_object();
 
-    //add the print_object share check logic
-    auto is_print_object_the_same = [this](const PrintObject* object1, const PrintObject* object2) -> bool{
+    const auto uses_fins = [](const PrintObject *object) {
+        return object->has_support() && object->config().support_type.value == stFinsAuto;
+    };
+    // Fins depend on bed and neighboring object clearance at each placement.
+    auto is_print_object_the_same = [uses_fins](const PrintObject* object1, const PrintObject* object2) -> bool{
+        if (uses_fins(object1) || uses_fins(object2))
+            return false;
         if (object1->trafo().matrix() != object2->trafo().matrix())
             return false;
         const ModelObject* model_obj1 = object1->model_object();
@@ -1878,12 +1894,17 @@ void Print::process(std::unordered_map<std::string, long long>* slice_time, bool
         for (int index = 0; index < object_count; index++)
         {
             PrintObject *obj =  m_objects[index];
-            if (obj->layer_count() > 0)
+            if (obj->layer_count() > 0 && !uses_fins(obj))
                 need_slicing_objects.insert(obj);
         }
         for (int index = 0; index < object_count; index++)
         {
             PrintObject *obj =  m_objects[index];
+            if (uses_fins(obj)) {
+                need_slicing_objects.insert(obj);
+                m_reslicing_objects.insert(obj);
+                continue;
+            }
             bool found_shared = false;
             if (need_slicing_objects.find(obj) == need_slicing_objects.end()) {
                 for (PrintObject *slicing_obj : need_slicing_objects)

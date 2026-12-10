@@ -1376,6 +1376,8 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
     // The following call may stop the background processing.
     if (! print_diff.empty())
         update_apply_status(this->invalidate_state_by_config_options(new_full_config, print_diff));
+    if (std::find(region_diff.begin(), region_diff.end(), "initial_layer_flow_ratio") != region_diff.end())
+        update_apply_status(this->invalidate_step(psWipeTower));
 
     // Apply variables to placeholder parser. The placeholder parser is used by G-code export,
     // which should be stopped if print_diff is not empty.
@@ -1415,6 +1417,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
 
     // 1) Synchronize model objects.
     bool print_regions_reshuffled = false;
+    bool fin_neighbors_changed = false;
     if (model.id() != m_model.id()) {
         // Kill everything, initialize from scratch.
         // Stop background processing.
@@ -1497,6 +1500,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     // Do not delete this ModelObject instance.
                     model_object = nullptr;
             if (deleted_any) {
+                fin_neighbors_changed = true;
                 // Delete PrintObjects of the deleted ModelObjects.
                 PrintObjectPtrs print_objects_old = std::move(m_objects);
                 m_objects.clear();
@@ -1601,6 +1605,12 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(model_object)) {
                     t_config_option_keys diff = print_object_status.print_object->config().diff(new_config);
                     if (! diff.empty()) {
+                        fin_neighbors_changed |= std::any_of(diff.begin(), diff.end(), [](const t_config_option_key &key) {
+                            return key == "brim_type" || key == "brim_width" || key == "brim_object_gap" ||
+                                   key == "raft_layers" || key == "raft_expansion" || key == "raft_first_layer_expansion" ||
+                                   key == "enable_support" || key == "enforce_support_layers" || key == "support_type" ||
+                                   key == "support_sway_braces";
+                        });
                         update_apply_status(print_object_status.print_object->invalidate_state_by_config_options(print_object_status.print_object->config(), new_config, diff));
                         print_object_status.print_object->config_apply_only(new_config, diff, true);
                     }
@@ -1650,6 +1660,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         PrintObjectPtrs print_objects_new;
         print_objects_new.reserve(std::max(m_objects.size(), m_model.objects.size()));
         bool new_objects = false;
+        bool instance_layout_changed = false;
         // Walk over all new model objects and check, whether there are matching PrintObjects.
         for (ModelObject *model_object : m_model.objects) {
             ModelObjectStatus &model_object_status = const_cast<ModelObjectStatus&>(model_object_status_db.reuse(*model_object));
@@ -1701,6 +1712,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     if (status != PrintBase::APPLY_STATUS_UNCHANGED) {
                         size_t extruder_num = new_full_config.option<ConfigOptionFloatsNullable>("nozzle_diameter")->size();
                         update_apply_status(status == PrintBase::APPLY_STATUS_INVALIDATED);
+                        instance_layout_changed = true;
                     }
 					print_objects_new.emplace_back((*it_old)->print_object);
 					const_cast<PrintObjectStatus*>(*it_old)->status = PrintObjectStatus::Reused;
@@ -1708,6 +1720,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             }
         }
         if (m_objects != print_objects_new) {
+            instance_layout_changed = true;
             //BBS: add more logs
             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: found print object changed.")%__LINE__;
             this->call_cancel_callback();
@@ -1728,6 +1741,17 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             print_regions_reshuffled = true;
         }
         print_object_status_db.clear();
+
+        const bool fin_bed_changed = instance_layout_changed || fin_neighbors_changed ||
+            print_diff_set.count("printable_area") || print_diff_set.count("printable_height") ||
+            print_diff_set.count("bed_exclude_area") || print_diff_set.count("extruder_printable_area") ||
+            print_diff_set.count("extruder_printable_height") || print_diff_set.count("filament_map") ||
+            print_diff_set.count("filament_map_mode") || print_diff_set.count("nozzle_diameter") ||
+            print_diff_set.count("initial_layer_line_width");
+        if (fin_bed_changed)
+            for (PrintObject *object : m_objects)
+                if (object->config().support_type.value == stFinsAuto)
+                    update_apply_status(object->invalidate_step(posSupportMaterial));
 
         // BBS
         for (PrintObject* object : m_objects) {

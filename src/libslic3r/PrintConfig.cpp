@@ -295,7 +295,8 @@ static t_config_enum_values s_keys_map_SupportType{
     { "normal(auto)",   stNormalAuto },
     { "tree(auto)", stTreeAuto },
     { "normal(manual)", stNormal },
-    { "tree(manual)", stTree }
+    { "tree(manual)", stTree },
+    { "fins(auto)", stFinsAuto }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SupportType)
 
@@ -632,6 +633,45 @@ PrintConfigDef::PrintConfigDef()
     assign_printer_technology_to_unknown(this->options, ptFFF);
     this->init_sla_params();
     assign_printer_technology_to_unknown(this->options, ptSLA);
+
+    // Keep new options after the existing definitions to preserve serialized option IDs.
+    auto *def = this->add("support_sway_braces", coBool);
+    def->label = L("Sway braces");
+    def->category = L("Support");
+    def->tooltip = L("Automatically brace tall parts along upright sides with tapered ribs and breakaway tines.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("support_sway_brace_grip_from", coFloat);
+    def->label = L("Brace grip from");
+    def->category = L("Support");
+    def->tooltip = L("Height above the build plate where brace tines can start touching the part. At zero, tines can start just above the brace foot.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->max = 2000;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("support_sway_brace_tine_spacing", coFloat);
+    def->label = L("Brace tine spacing");
+    def->category = L("Support");
+    def->tooltip = L("Vertical spacing between brace tines. Closer tines hold the part at more points and can leave more marks.");
+    def->sidetext = L("mm");
+    def->min = 2;
+    def->max = 30;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(6.));
+
+    def = this->add("support_sway_brace_depth", coPercent);
+    def->label = L("Brace depth");
+    def->category = L("Support");
+    def->tooltip = L("How far the brace extends outward at the build plate as a percentage of its height. Clearance limits placement, and the rib depth is capped at 60 mm.");
+    def->sidetext = "%";
+    def->min = 5;
+    def->max = 50;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(15.));
+    assign_printer_technology_to_unknown(this->options, ptFFF);
 }
 
 void PrintConfigDef::init_common_params()
@@ -1147,11 +1187,12 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("initial_layer_flow_ratio", coFloat);
     def->label = L("Initial layer flow ratio");
-    def->tooltip = L("This factor affects the amount of material for the initial layer");
+    def->tooltip = L("Overrides the filament's initial layer flow ratio when set to a value other than 1. "
+                     "At 1, each filament uses its own initial layer flow ratio.");
     def->min = 0;
     def->max = 2;
     def->mode = comDevelop;
-    def->set_default_value(new ConfigOptionFloat(1));
+    def->set_default_value(new ConfigOptionFloat(default_initial_layer_flow_ratio));
 
     def = this->add("top_one_wall_type", coEnum);
     def->label = L("Only one wall on top surfaces");
@@ -1902,6 +1943,15 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsNullable { 1. });
+
+    def = this->add("filament_initial_layer_flow_ratio", coFloats);
+    def->label = L("Initial layer flow ratio");
+    def->tooltip = L("Scales this filament's extrusion on the initial layer in addition to its regular flow ratio. "
+                     "A process initial layer flow ratio other than 1 overrides this value.");
+    def->min = 0.01;
+    def->max = 2;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats{default_initial_layer_flow_ratio});
 
     def          = this->add("print_flow_ratio", coFloat);
     def->label   = L("Object flow ratio");
@@ -4665,17 +4715,20 @@ void PrintConfigDef::init_fff_params()
     def = this->add("support_type", coEnum);
     def->label = L("Type");
     def->category = L("Support");
-    def->tooltip = L("normal(auto) and tree(auto) is used to generate support automatically. "
-                     "If normal(manual) or tree(manual) is selected, only support enforcers are generated");
+    def->tooltip = L("Normal, tree and fins can be generated automatically. Normal (manual) and tree (manual) "
+                     "generate supports only in enforced areas. Fins are thin breakaway walls printed with the "
+                     "configured support base filament.");
     def->enum_keys_map = &ConfigOptionEnum<SupportType>::get_enum_values();
     def->enum_values.push_back("normal(auto)");
     def->enum_values.push_back("tree(auto)");
     def->enum_values.push_back("normal(manual)");
     def->enum_values.push_back("tree(manual)");
+    def->enum_values.push_back("fins(auto)");
     def->enum_labels.push_back(L("normal(auto)"));
     def->enum_labels.push_back(L("tree(auto)"));
     def->enum_labels.push_back(L("normal(manual)"));
     def->enum_labels.push_back(L("tree(manual)"));
+    def->enum_labels.push_back(L("fins(auto)"));
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionEnum<SupportType>(stNormalAuto));
 
@@ -6702,6 +6755,7 @@ std::set<std::string> print_options_with_variant = {
 
 std::set<std::string> filament_options_with_variant = {
     "filament_flow_ratio",
+    "filament_initial_layer_flow_ratio",
     "filament_max_volumetric_speed",
     "filament_ramming_volumetric_speed",
     "filament_pre_cooling_temperature",
@@ -6912,6 +6966,10 @@ void DynamicPrintConfig::normalize_fdm()
 //BBS:divide normalize_fdm to 2 steps and call them one by one in Print::Apply
 void DynamicPrintConfig::normalize_fdm_1()
 {
+    if (auto *ratios = this->opt<ConfigOptionFloats>("filament_initial_layer_flow_ratio", false);
+        ratios && ratios->values.empty())
+        ratios->values.push_back(default_initial_layer_flow_ratio);
+
     if (this->has("extruder")) {
         int extruder = this->option("extruder")->getInt();
         this->erase("extruder");
@@ -8601,6 +8659,15 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
             error_message.emplace("filament_flow_ratio", L("invalid value ") + cfg.filament_flow_ratio.serialize());
             break;
         }
+
+    if (std::any_of(cfg.filament_initial_layer_flow_ratio.values.begin(),
+                    cfg.filament_initial_layer_flow_ratio.values.end(),
+                    [](double ratio) { return !std::isfinite(ratio); }))
+        error_message.emplace("filament_initial_layer_flow_ratio", L("Invalid initial layer flow ratio."));
+
+    for (const char *key : { "support_sway_brace_grip_from", "support_sway_brace_tine_spacing", "support_sway_brace_depth" })
+        if (!std::isfinite(cfg.option(key)->getFloat()))
+            error_message.emplace(key, L("Invalid sway brace value."));
 
     // The following test was commented out after 482841b, see also https://github.com/prusa3d/PrusaSlicer/pull/6743.
     // The backend should now handle this case correctly. I.e., zero default_acceleration behaves as if all others

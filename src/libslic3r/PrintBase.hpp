@@ -63,7 +63,8 @@ public:
         SlicingReplaceInitEmptyLayers,
         SlicingNeedSupportOn,
         SlicingEmptyGcodeLayers,
-        SlicingGcodeOverlap
+        SlicingGcodeOverlap,
+        SlicingFinsCoverageIncomplete
     };
 
     typedef size_t TimeStamp;

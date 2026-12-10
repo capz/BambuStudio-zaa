@@ -4651,7 +4651,11 @@ GCode::LayerResult GCode::process_layer(
                     bool is_overridden = support_extrusion_role == erSupportMaterialInterface ? support_intf_overridden : support_overridden;
                     if (is_overridden == (print_wipe_extrusions != 0)) {
                         // support_extrusion_role is erSupportMaterial, erSupportTransition, erSupportMaterialInterface or erMixed for all extrusion paths.
-                        gcode += this->extrude_support(instance_to_print.object_by_extruder.support->chained_path_from(m_last_pos, support_extrusion_role));
+                        const bool preserve_fin_order = instance_to_print.print_object.config().support_type.value == stFinsAuto &&
+                                                        !instance_to_print.print_object.has_raft();
+                        gcode += this->extrude_support(
+                            instance_to_print.object_by_extruder.support->chained_path_from(m_last_pos, support_extrusion_role),
+                            preserve_fin_order);
                         if (support_extrusion_role == erSupportMaterialInterface) {
                             // erSupportMaterialInterface may be mixed with erSupportIroning, thus, should also make ironing here
                             gcode += this->extrude_support(instance_to_print.object_by_extruder.support->chained_path_from(m_last_pos, erSupportIroning));
@@ -5411,7 +5415,7 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
     return gcode;
 }
 
-std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fills)
+std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fills, bool preserve_fin_order)
 {
     static constexpr const char *support_label            = "support material";
     static constexpr const char *support_interface_label  = "support material interface";
@@ -5439,7 +5443,8 @@ std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fill
         } else{
             ironing_extrusions.clear();
         }
-        chain_and_reorder_extrusion_entities(extrusions, &m_last_pos);
+        if (!preserve_fin_order || support_fills.can_sort())
+            chain_and_reorder_extrusion_entities(extrusions, &m_last_pos);
 
         const double support_speed  = NOZZLE_CONFIG(support_speed);
         const double support_interface_speed = NOZZLE_CONFIG(support_interface_speed);
@@ -5466,7 +5471,7 @@ std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fill
                 } else if (loop) {
                     gcode += this->extrude_loop(*loop, label, speed);
                 } else if (collection) {
-                    gcode += extrude_support(*collection);
+                    gcode += extrude_support(*collection, preserve_fin_order);
                 } else {
                     throw Slic3r::InvalidArgument("Unknown extrusion type");
                 }
@@ -6074,7 +6079,8 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
     if( path.role() == erTopSolidInfill )
         _mm3_per_mm *= NOZZLE_CONFIG(top_solid_infill_flow_ratio);
     else if (this->on_first_layer())
-        _mm3_per_mm *= m_config.initial_layer_flow_ratio.value;
+        _mm3_per_mm *= resolve_initial_layer_flow_ratio(m_config.initial_layer_flow_ratio.value,
+                                                       FILAMENT_CONFIG(filament_initial_layer_flow_ratio));
 
     double e_per_mm = m_writer.filament()->e_per_mm3() * _mm3_per_mm;
 

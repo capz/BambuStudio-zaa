@@ -122,6 +122,13 @@ enum SupportMaterialPattern {
     smpNone,
 };
 
+constexpr double default_initial_layer_flow_ratio = 1.0;
+
+inline double resolve_initial_layer_flow_ratio(double process_ratio, double filament_ratio)
+{
+    return process_ratio == default_initial_layer_flow_ratio ? filament_ratio : process_ratio;
+}
+
 enum SupportMaterialStyle {
     smsDefault, smsGrid, smsSnug, smsTreeSlim, smsTreeStrong, smsTreeHybrid, smsTreeOrganic
 };
@@ -139,7 +146,7 @@ enum SupportMaterialInterfacePattern {
 
 // BBS
 enum SupportType {
-    stNormalAuto, stTreeAuto, stNormal, stTree
+    stNormalAuto, stTreeAuto, stNormal, stTree, stFinsAuto
 };
 inline bool is_tree(SupportType stype)
 {
@@ -151,7 +158,7 @@ inline bool is_tree_slim(SupportType type, SupportMaterialStyle style)
 };
 inline bool is_auto(SupportType stype)
 {
-    return std::set<SupportType>{stNormalAuto, stTreeAuto}.count(stype) != 0;
+    return stype == stNormalAuto || stype == stTreeAuto || stype == stFinsAuto;
 };
 
 enum SeamPosition {
@@ -851,6 +858,10 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                support_on_build_plate_only))
     ((ConfigOptionBool,                support_critical_regions_only))
     ((ConfigOptionBool,                support_remove_small_overhang))
+    ((ConfigOptionBool,                support_sway_braces))
+    ((ConfigOptionFloat,               support_sway_brace_grip_from))
+    ((ConfigOptionFloat,               support_sway_brace_tine_spacing))
+    ((ConfigOptionPercent,             support_sway_brace_depth))
     ((ConfigOptionFloat,               support_top_z_distance))
     ((ConfigOptionFloat,               support_bottom_z_distance))
     ((ConfigOptionInt,                 enforce_support_layers))
@@ -1092,6 +1103,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionString,              machine_end_gcode))
     ((ConfigOptionStrings,             filament_end_gcode))
     ((ConfigOptionFloatsNullable,      filament_flow_ratio))
+    ((ConfigOptionFloats,              filament_initial_layer_flow_ratio))
     ((ConfigOptionBools,               enable_pressure_advance))
     ((ConfigOptionFloats,              pressure_advance))
     ((ConfigOptionFloats,              filament_diameter))

@@ -25,3 +25,17 @@ endif()
 
 # catch_discover_tests(${_TEST_NAME}_tests TEST_PREFIX "${_TEST_NAME}: ")
 add_test(${_TEST_NAME}_tests ${_TEST_NAME}_tests ${CATCH_EXTRA_ARGS})
+
+# Keep current validation regressions independent of the legacy slicing helpers.
+add_executable(fins_validation_tests
+    fff_print_tests.cpp
+    test_fins_validation.cpp
+    )
+target_link_libraries(fins_validation_tests test_common libslic3r)
+set_property(TARGET fins_validation_tests PROPERTY FOLDER "tests")
+if (WIN32)
+    foreach(_config IN ITEMS Debug Release RelWithDebInfo)
+        bambustudio_copy_dlls(fins_validation_tests "${_config}" "" fins_validation_dlls)
+    endforeach()
+endif()
+add_test(NAME fins_validation_tests COMMAND fins_validation_tests ${CATCH_EXTRA_ARGS})
