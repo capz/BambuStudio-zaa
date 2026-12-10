@@ -1371,6 +1371,8 @@ static inline ExPolygons detect_overhangs(
 {
     // Snug overhang polygons.
     Polygons overhang_polygons;
+    const Polygons wave_filled_areas = object_config.support_remaining_areas_after_wave_overhangs.value ?
+        layer.wave_overhang_filled_area() : Polygons{};
 
     // BBS.
     const bool   auto_normal_support = object_config.support_type.value == stNormalAuto;
@@ -1505,6 +1507,9 @@ static inline ExPolygons detect_overhangs(
                     print_config, lower_layer, lower_layer_polygons, *layerm, fw, diff_polygons);
             }
 
+            if (!wave_filled_areas.empty())
+                diff_polygons = diff(diff_polygons, wave_filled_areas);
+
             if (diff_polygons.empty() || offset(diff_polygons, -0.1 * fw).empty())
                 continue;
 
@@ -1561,6 +1566,12 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
     Polygons contact_polygons;
     // Enforcers projected to overhangs, trimmed
     Polygons enforcer_polygons;
+    const Polygons wave_filled_areas = object_config.support_remaining_areas_after_wave_overhangs.value ?
+        layer.wave_overhang_filled_area() : Polygons{};
+    // Sharp-tail detection may have added contacts after the initial overhang pass.
+    // Apply the successful-wave mask before explicit enforcers are added below.
+    if (layer_id > 0 && !wave_filled_areas.empty())
+        overhang_polygons = diff(overhang_polygons, wave_filled_areas);
 
     // BBS.
     const bool   auto_normal_support = object_config.support_type.value == stNormalAuto;
@@ -1639,6 +1650,8 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
                 diff_polygons = diff(offset(diff_polygons, xy_expansion), slices_margin.polygons);
 #endif
             }
+            if (!wave_filled_areas.empty())
+                diff_polygons = diff(diff_polygons, wave_filled_areas);
             polygons_append(contact_polygons, diff_polygons);
         } // for each layer.region
 

@@ -279,6 +279,13 @@ static std::vector<std::pair<TreeSupportSettings, std::vector<size_t>>> group_me
                 //            float(layerm->flow(frExternalPerimeter).scaled_width()), overhangs);
                 //}
             }
+            // Wave propagation replaces only these successful automatic overhangs.
+            // Enforced contacts are added afterwards and remain available to the user.
+            if (config.support_remaining_areas_after_wave_overhangs.value) {
+                Polygons wave_filled_areas = current_layer.wave_overhang_filled_area();
+                if (!wave_filled_areas.empty())
+                    overhangs = diff(overhangs, wave_filled_areas);
+            }
             //check_self_intersections(overhangs, "generate_overhangs1");
             if (! enforcers_layers.empty() && ! enforcers_layers[layer_id].empty()) {
                 // Has some support enforcers at this layer, apply them to the overhangs, don't apply the support threshold angle.

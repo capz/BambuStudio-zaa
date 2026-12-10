@@ -222,6 +222,12 @@ public:
     // Height of the extrusion, used for visualization purposes.
     float height;
     double smooth_speed = 0;
+    // Ordered wave paths and their retained shell walls share speed/cooling settings.
+    // Only unsupported wave material uses the wave-specific extrusion multiplier.
+    bool is_wave_overhang = false;
+    bool is_wave_overhang_shell = false;
+    // Zero denotes the outermost wall; -1 is not a wall with a known inset.
+    int perimeter_index = -1;
 
     ExtrusionPath() : mm3_per_mm(-1), width(-1), height(-1), m_role(erNone), m_no_extrusion(false) {}
     ExtrusionPath(ExtrusionRole role) : mm3_per_mm(-1), width(-1), height(-1), m_role(role), m_no_extrusion(false) {}
@@ -237,6 +243,9 @@ public:
         , width(rhs.width)
         , height(rhs.height)
         , smooth_speed(rhs.smooth_speed)
+        , is_wave_overhang(rhs.is_wave_overhang)
+        , is_wave_overhang_shell(rhs.is_wave_overhang_shell)
+        , perimeter_index(rhs.perimeter_index)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -250,6 +259,9 @@ public:
         , width(rhs.width)
         , height(rhs.height)
         , smooth_speed(rhs.smooth_speed)
+        , is_wave_overhang(rhs.is_wave_overhang)
+        , is_wave_overhang_shell(rhs.is_wave_overhang_shell)
+        , perimeter_index(rhs.perimeter_index)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -263,6 +275,9 @@ public:
         , width(rhs.width)
         , height(rhs.height)
         , smooth_speed(rhs.smooth_speed)
+        , is_wave_overhang(rhs.is_wave_overhang)
+        , is_wave_overhang_shell(rhs.is_wave_overhang_shell)
+        , perimeter_index(rhs.perimeter_index)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -276,6 +291,9 @@ public:
         , width(rhs.width)
         , height(rhs.height)
         , smooth_speed(rhs.smooth_speed)
+        , is_wave_overhang(rhs.is_wave_overhang)
+        , is_wave_overhang_shell(rhs.is_wave_overhang_shell)
+        , perimeter_index(rhs.perimeter_index)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -290,6 +308,9 @@ public:
         this->width = rhs.width;
         this->height = rhs.height;
         this->smooth_speed = rhs.smooth_speed;
+        this->is_wave_overhang = rhs.is_wave_overhang;
+        this->is_wave_overhang_shell = rhs.is_wave_overhang_shell;
+        this->perimeter_index = rhs.perimeter_index;
         this->overhang_degree = rhs.overhang_degree;
         this->curve_degree = rhs.curve_degree;
         this->polyline = rhs.polyline;
@@ -304,6 +325,9 @@ public:
         this->width = rhs.width;
         this->height = rhs.height;
         this->smooth_speed    = rhs.smooth_speed;
+        this->is_wave_overhang = rhs.is_wave_overhang;
+        this->is_wave_overhang_shell = rhs.is_wave_overhang_shell;
+        this->perimeter_index = rhs.perimeter_index;
         this->overhang_degree = rhs.overhang_degree;
         this->curve_degree = rhs.curve_degree;
         this->polyline = std::move(rhs.polyline);

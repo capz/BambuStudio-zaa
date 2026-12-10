@@ -61,7 +61,8 @@ void ExtrusionPath::polygons_covered_by_spacing(Polygons &out, const float scale
 {
     // Instantiating the Flow class to get the line spacing.
     // Don't know the nozzle diameter, setting to zero. It shall not matter it shall be optimized out by the compiler.
-    bool bridge = is_bridge(this->role());
+    // Waves use the actual layer height rather than a round bridge strand.
+    bool bridge = is_bridge(this->role()) && !this->is_wave_overhang;
     assert(! bridge || this->width == this->height);
     auto flow = bridge ? Flow::bridging_flow(this->width, 0.f) : Flow(this->width, this->height, 0.f);
     polygons_append(out, offset(this->polyline, 0.5f * float(flow.scaled_spacing()) + scaled_epsilon));
@@ -76,7 +77,10 @@ bool ExtrusionPath::can_merge(const ExtrusionPath& other)
             m_can_reverse == other.m_can_reverse &&
             m_role == other.m_role &&
             m_no_extrusion == other.m_no_extrusion &&
-            smooth_speed == other.smooth_speed;
+            smooth_speed == other.smooth_speed &&
+            is_wave_overhang == other.is_wave_overhang &&
+            is_wave_overhang_shell == other.is_wave_overhang_shell &&
+            perimeter_index == other.perimeter_index;
 }
 
 void ExtrusionMultiPath::reverse()
@@ -276,8 +280,8 @@ void ExtrusionLoop::split_at(const Point &point, bool prefer_non_overhang, const
     
     // now split path_idx in two parts
     const ExtrusionPath &path = this->paths[path_idx];
-    ExtrusionPath p1(path.overhang_degree, path.curve_degree, path.role(), path.mm3_per_mm, path.width, path.height);
-    ExtrusionPath p2(path.overhang_degree, path.curve_degree, path.role(), path.mm3_per_mm, path.width, path.height);
+    ExtrusionPath p1(Polyline(), path);
+    ExtrusionPath p2(Polyline(), path);
     path.polyline.split_at(p, &p1.polyline, &p2.polyline);
     
     if (this->paths.size() == 1) {

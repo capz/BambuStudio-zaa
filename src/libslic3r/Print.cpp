@@ -3334,6 +3334,7 @@ std::string PrintStatistics::finalize_output_path(const std::string &path_in) co
 #define JSON_LAYER_REGION_UNSUPPORTED_BRIDGE_EDGES    "unsupported_bridge_edges"
 #define JSON_LAYER_REGION_PERIMETERS                  "perimeters"
 #define JSON_LAYER_REGION_FILLS                  "fills"
+#define JSON_LAYER_REGION_WAVE_FILLED_AREA       "wave_overhang_filled_area"
 
 
 
@@ -3377,6 +3378,10 @@ std::string PrintStatistics::finalize_output_path(const std::string &path_in) co
 #define JSON_EXTRUSION_ROLE                    "role"
 #define JSON_EXTRUSION_NO_EXTRUSION            "no_extrusion"
 #define JSON_EXTRUSION_LOOP_ROLE               "loop_role"
+#define JSON_EXTRUSION_WAVE_OVERHANG           "wave_overhang"
+#define JSON_EXTRUSION_WAVE_OVERHANG_SHELL     "wave_overhang_shell"
+#define JSON_EXTRUSION_PERIMETER_INDEX         "perimeter_index"
+#define JSON_EXTRUSION_CAN_REVERSE             "can_reverse"
 
 
 static void to_json(json& j, const Points& p_s) {
@@ -3471,6 +3476,10 @@ static void to_json(json& j, const ExtrusionPath& extrusion_path) {
     j[JSON_EXTRUSION_HEIGHT] = extrusion_path.height;
     j[JSON_EXTRUSION_ROLE] = extrusion_path.role();
     j[JSON_EXTRUSION_NO_EXTRUSION] = extrusion_path.is_force_no_extrusion();
+    j[JSON_EXTRUSION_WAVE_OVERHANG] = extrusion_path.is_wave_overhang;
+    j[JSON_EXTRUSION_WAVE_OVERHANG_SHELL] = extrusion_path.is_wave_overhang_shell;
+    j[JSON_EXTRUSION_PERIMETER_INDEX] = extrusion_path.perimeter_index;
+    j[JSON_EXTRUSION_CAN_REVERSE] = extrusion_path.can_reverse();
 }
 
 static bool convert_extrusion_to_json(json& entity_json, json& entity_paths_json, const ExtrusionEntity* extrusion_entity) {
@@ -3541,6 +3550,10 @@ static void to_json(json& j, const LayerRegion& layer_region) {
     json fill_expolygons_json = json::array(), fill_no_overlap_expolygons_json = json::array(), fill_surfaces_json = json::array(), perimeters_json, perimeter_entities_json = json::array(), fills_json, fill_entities_json = json::array();
 
     j[JSON_LAYER_REGION_CONFIG_HASH] = layer_region.region().config_hash();
+    json wave_filled_area_json = json::array();
+    for (const Polygon& polygon : layer_region.wave_overhang_filled_area())
+        wave_filled_area_json.push_back(json(polygon.points));
+    j[JSON_LAYER_REGION_WAVE_FILLED_AREA] = std::move(wave_filled_area_json);
     //slices
     for (const Surface& slice_surface : layer_region.slices.surfaces) {
         json surface_json = slice_surface;
@@ -3749,6 +3762,12 @@ static void from_json(const json& j, ExtrusionPath& extrusion_path) {
     extrusion_path.height                 =    j[JSON_EXTRUSION_HEIGHT];
     extrusion_path.set_extrusion_role(j[JSON_EXTRUSION_ROLE]);
     extrusion_path.set_force_no_extrusion(j[JSON_EXTRUSION_NO_EXTRUSION]);
+    // Defaults keep caches written before wave overhang support readable.
+    extrusion_path.is_wave_overhang = j.value(JSON_EXTRUSION_WAVE_OVERHANG, false);
+    extrusion_path.is_wave_overhang_shell = j.value(JSON_EXTRUSION_WAVE_OVERHANG_SHELL, false);
+    extrusion_path.perimeter_index = j.value(JSON_EXTRUSION_PERIMETER_INDEX, -1);
+    if (!j.value(JSON_EXTRUSION_CAN_REVERSE, !extrusion_path.is_wave_overhang))
+        extrusion_path.set_reverse();
 }
 
 static bool convert_extrusion_from_json(const json& entity_json, ExtrusionEntityCollection& entity_collection) {
@@ -3823,6 +3842,15 @@ static bool convert_extrusion_from_json(const json& entity_json, ExtrusionEntity
 }
 
 static void convert_layer_region_from_json(const json& j, LayerRegion& layer_region) {
+    Polygons wave_filled_area;
+    if (j.contains(JSON_LAYER_REGION_WAVE_FILLED_AREA)) {
+        for (const json& polygon_json : j[JSON_LAYER_REGION_WAVE_FILLED_AREA]) {
+            Polygon polygon;
+            polygon.points = polygon_json;
+            wave_filled_area.emplace_back(std::move(polygon));
+        }
+    }
+    layer_region.set_wave_overhang_filled_area(std::move(wave_filled_area));
     //slices
     int slices_count = j[JSON_LAYER_REGION_SLICES].size();
     for (int slices_index = 0; slices_index < slices_count; slices_index++)

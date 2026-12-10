@@ -931,6 +931,7 @@ bool Preset::has_cali_lines(PresetBundle* preset_bundle)
 }
 
 static std::vector<std::string> s_Preset_print_options {
+    "wave_overhangs", "wave_overhangs_instead_of_bridges", "wave_overhang_outer_perimeters", "wave_overhang_perimeter_overlap", "wave_overhang_minimum_width", "wave_overhang_pattern", "wave_overhang_line_spacing", "wave_overhang_line_width", "wave_overhang_flow_ratio", "wave_overhang_print_speed", "wave_overhang_travel_speed", "wave_overhang_fan_speed", "support_remaining_areas_after_wave_overhangs",
     "layer_height", "initial_layer_print_height", "wall_loops", "slice_closing_radius", "spiral_mode", "spiral_mode_smooth", "spiral_mode_max_xy_smoothing", "slicing_mode",
     "top_shell_layers", "top_shell_thickness", "bottom_shell_layers", "bottom_shell_thickness", "ensure_vertical_shell_thickness", "reduce_crossing_wall", "detect_thin_wall",
     "detect_overhang_wall", "top_color_penetration_layers", "bottom_color_penetration_layers",

@@ -315,6 +315,11 @@ std::vector<PerExtruderAdjustments> GCodeEditor::parse_layer_gcode(  const      
                     BOOST_LOG_TRIVIAL(error) << "CoolingBuffer encountered an invalid toolchange, maybe from a custom gcode: " << sline;
             }
 
+        } else if (boost::starts_with(sline, ";_WAVE_FAN_START")) {
+            line.type = CoolingLine::TYPE_WAVE_FAN_START;
+            line.wave_fan_speed = std::clamp(atoi(sline.c_str() + sizeof(";_WAVE_FAN_START") - 1), 0, 100);
+        } else if (boost::starts_with(sline, ";_WAVE_FAN_END")) {
+            line.type = CoolingLine::TYPE_WAVE_FAN_END;
         } else if (boost::starts_with(sline, ";_OVERHANG_FAN_START")) {
             line.type = CoolingLine::TYPE_OVERHANG_FAN_START;
         } else if (boost::starts_with(sline, ";_OVERHANG_FAN_END")) {
@@ -381,6 +386,7 @@ std::string GCodeEditor::write_layer_gcode(
     std::string new_gcode;
     new_gcode.reserve(gcode.size() * 2);
     bool overhang_fan_control= false;
+    bool wave_fan_control = false;
     int  overhang_fan_speed   = 0;
     float pre_start_overhang_fan_time = 0.f;
 
@@ -477,7 +483,7 @@ std::string GCodeEditor::write_layer_gcode(
             j = j<i ? i : j;
             search_time = search_time<cumulative_time ? cumulative_time : search_time;
             // bbs: search for the next overhang line in xx seconds
-            for (; search_time - cumulative_time < pre_start_overhang_fan_time && j < lines.size() && overhang_fan_control && m_current_fan_speed < overhang_fan_speed; j++) {
+            for (; !wave_fan_control && search_time - cumulative_time < pre_start_overhang_fan_time && j < lines.size() && overhang_fan_control && m_current_fan_speed < overhang_fan_speed; j++) {
                 const CoolingLine *line_iter = lines[j];
                 //do not change fan speed for changing filament gcode
                 if (line_iter->type & CoolingLine::TYPE_FORCE_RESUME_FAN) {
@@ -509,6 +515,16 @@ std::string GCodeEditor::write_layer_gcode(
                 search_time                 = 0.f;
             }
             new_gcode.append(line_start, line_end - line_start);
+        } else if (line->type & CoolingLine::TYPE_WAVE_FAN_START) {
+            // Apply after ordinary layer/bridge cooling has been resolved, so the
+            // explicit wave setting also works with bridge cooling disabled.
+            wave_fan_control = true;
+            m_current_fan_speed = line->wave_fan_speed;
+            new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, m_current_fan_speed);
+        } else if (line->type & CoolingLine::TYPE_WAVE_FAN_END) {
+            wave_fan_control = false;
+            m_current_fan_speed = m_fan_speed;
+            new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, m_current_fan_speed);
         } else if (line->type & CoolingLine::TYPE_OVERHANG_FAN_START) {
             if (overhang_fan_control && m_current_fan_speed < overhang_fan_speed) {
                 //BBS
