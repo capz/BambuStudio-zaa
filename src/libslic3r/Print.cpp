@@ -3549,6 +3549,8 @@ static bool convert_extrusion_to_json(json& entity_json, json& entity_paths_json
     else {
         //recursive collections
         entity_json[JSON_EXTRUSION_NO_SORT] = collection->no_sort;
+        if (!collection->zaa_outer_order.empty())
+            entity_json["zaa_outer_order"] = collection->zaa_outer_order;
         for (const ExtrusionEntity* recursive_extrusion_entity : collection->entities) {
             json recursive_entity_json, recursive_entity_paths_json = json::array();
             bool ret = convert_extrusion_to_json(recursive_entity_json, recursive_entity_paths_json, recursive_extrusion_entity);
@@ -3851,6 +3853,19 @@ static bool convert_extrusion_from_json(const json& entity_json, ExtrusionEntity
                 BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << boost::format(": convert_extrusion_from_json failed");
                 return false;
             }
+        }
+        if (entity_json.contains("zaa_outer_order")) {
+            auto order = entity_json.at("zaa_outer_order").get<std::vector<size_t>>();
+            auto sorted = order;
+            std::sort(sorted.begin(), sorted.end());
+            bool valid = sorted.size() == collection->entities.size();
+            for (size_t i = 0; valid && i < sorted.size(); ++i)
+                valid = sorted[i] == i;
+            if (!valid) {
+                delete collection;
+                return false;
+            }
+            collection->zaa_outer_order = std::move(order);
         }
         entity_collection.entities.push_back(collection);
     }

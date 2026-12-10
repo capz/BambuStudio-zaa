@@ -2025,6 +2025,26 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     PROFILE_FUNC();
 
     m_print = &print;
+    m_contoured_layers.clear();
+    m_contour_meshes.clear();
+    for (const PrintObject* object : print.objects()) {
+        if (!object->config().zaa_enabled || print.config().spiral_mode || object->layers().empty())
+            continue;
+        // Shared PrintObjects reference the same Layer instances.
+        if (object->get_shared_object())
+            continue;
+        TriangleMesh mesh = object->model_object()->raw_mesh();
+        if (mesh.empty())
+            continue;
+        mesh.transform(object->trafo_centered(), true);
+        m_contour_meshes.push_back(std::make_unique<ZContour>(std::move(mesh)));
+        const auto* contour = m_contour_meshes.back().get();
+        for (const Layer* layer : object->layers()) {
+            print.throw_if_canceled();
+            if (contour->affects(*layer))
+                m_contoured_layers.emplace(layer, contour);
+        }
+    }
     m_timelapse_pos_picker.init(&print,m_writer.get_xy_offset().cast<coord_t>());
 
     // modifies m_silent_time_estimator_enabled
@@ -4305,7 +4325,8 @@ GCode::LayerResult GCode::process_layer(
                                     point_inside_surface(island_idx, extrusions->first_point())) {
                                     if (islands[island_idx].by_region.empty())
                                         islands[island_idx].by_region.assign(print.num_print_regions(), ObjectByExtruder::Island::Region());
-                                    islands[island_idx].by_region[region.print_region_id()].append(entity_type, extrusions, entity_overrides);
+                                    islands[island_idx].by_region[region.print_region_id()].append(entity_type, extrusions, entity_overrides,
+                                        !is_infill && m_contoured_layers.count(&layer) != 0);
                                     break;
                                 }
                             }
@@ -5090,7 +5111,7 @@ std::string GCode::extrude_loop(ExtrusionLoop loop, std::string description, dou
     bool  satisfy_scarf_seam_angle_threshold = false;
     if (!m_config.spiral_mode && description == "perimeter") {
         assert(m_layer != nullptr);
-        bool is_outer_wall_first = m_config.wall_sequence == WallSequence::OuterInner;
+        bool is_outer_wall_first = m_config.wall_sequence == WallSequence::OuterInner || m_contoured_layers.count(m_layer) != 0;
         m_seam_placer.place_seam(m_layer, loop, is_outer_wall_first, this->last_pos(), satisfy_scarf_seam_angle_threshold);
     } else
         loop.split_at(last_pos, false);
@@ -6010,6 +6031,9 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
         return lerp(m_nominal_z - height, m_nominal_z, z_ratio);
     };
 
+    const auto contour = m_contoured_layers.find(m_layer);
+    const auto samples = contour == m_contoured_layers.end() || sloped ?
+        std::vector<ZContour::Sample>{} : contour->second->sample(path, ZContour::model_z(*m_layer), m_layer->height);
     auto temp_travel_speed = m_writer.config.travel_speed;
     auto temp_travel_speed_z = m_writer.config.travel_speed_z;
     auto temp_travel_jerk = m_config.travel_jerk;
@@ -6034,7 +6058,8 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
             path.first_point(),
             path.role(),
             "move to first " + description + " point",
-            sloped == nullptr ? DBL_MAX : get_sloped_z(sloped->slope_begin.z_ratio)
+            !samples.empty() ? m_nominal_z + samples.front().dz :
+                (sloped == nullptr ? DBL_MAX : get_sloped_z(sloped->slope_begin.z_ratio))
         );
         m_need_change_layer_lift_z = false;
     }
@@ -6058,6 +6083,13 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
     // compensate retraction
     gcode += this->unretract();
     m_config.apply(m_calib_config);
+
+    // Consecutive paths may share an XY endpoint and skip travel_to().
+    if (sloped == nullptr && m_contoured_layers.count(m_layer)) {
+        const double start_z = m_nominal_z + (samples.empty() ? 0. : samples.front().dz);
+        if (std::abs(start_z - m_writer.get_position().z()) > EPSILON)
+            gcode += m_writer.travel_to_z(start_z, "Z contour start");
+    }
 
     // adjust acceleration
     if (NOZZLE_CONFIG(default_acceleration) > 0) {
@@ -6326,7 +6358,21 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
         std::string comment = GCodeWriter::full_gcode_comment ? description : "";
         //BBS: use G1 if not enable arc fitting or has no arc fitting result or in spiral_mode mode
         //Attention: G2 and G3 is not supported in spiral_mode mode
-        if (!m_config.enable_arc_fitting ||
+        if (!samples.empty()) {
+            for (size_t i = 1; i < samples.size(); ++i) {
+                const auto& previous = samples[i - 1];
+                const auto& next = samples[i];
+                const double length = (next.xy - previous.xy).cast<double>().norm() * SCALING_FACTOR;
+                const double flow = path.role() == erIroning ? 1. :
+                    std::max(0., 1. + 0.5 * (previous.dz + next.dz) / path.height);
+                const Vec2d xy = point_to_gcode(next.xy);
+                gcode += m_writer.extrude_to_xyz(Vec3d(xy.x(), xy.y(), m_nominal_z + next.dz),
+                                                 e_per_mm * length * flow, comment);
+                path_length += length;
+            }
+            if (samples.back().dz < 0.)
+                gcode += m_writer.travel_to_z(m_nominal_z, "Leave Z contour");
+        } else if (!m_config.enable_arc_fitting ||
             path.polyline.fitting_result.empty() ||
             m_config.spiral_mode ||
             sloped != nullptr) {
@@ -7207,7 +7253,7 @@ const std::vector<GCode::ObjectByExtruder::Island::Region>& GCode::ObjectByExtru
 
 // This function takes the eec and appends its entities to either perimeters or infills of this Region (depending on the first parameter)
 // It also saves pointer to ExtruderPerCopy struct (for each entity), that holds information about which extruders should be used for which copy.
-void GCode::ObjectByExtruder::Island::Region::append(const Type type, const ExtrusionEntityCollection* eec, const WipingExtrusions::ExtruderPerCopy* copies_extruder)
+void GCode::ObjectByExtruder::Island::Region::append(const Type type, const ExtrusionEntityCollection* eec, const WipingExtrusions::ExtruderPerCopy* copies_extruder, bool outer_first)
 {
     // We are going to manipulate either perimeters or infills, exactly in the same way. Let's create pointers to the proper structure to not repeat ourselves:
     ExtrusionEntitiesPtr*									perimeters_or_infills;
@@ -7230,7 +7276,10 @@ void GCode::ObjectByExtruder::Island::Region::append(const Type type, const Extr
     size_t old_size = perimeters_or_infills->size();
     size_t new_size = old_size + (eec->can_sort() ? eec->entities.size() : 1);
     perimeters_or_infills->reserve(new_size);
-    if (eec->can_sort()) {
+    if (outer_first && eec->can_sort() && !eec->zaa_outer_order.empty()) {
+        for (size_t idx : eec->zaa_outer_order)
+            perimeters_or_infills->emplace_back(eec->entities[idx]);
+    } else if (eec->can_sort()) {
         for (auto* ee : eec->entities)
             perimeters_or_infills->emplace_back(ee);
     } else

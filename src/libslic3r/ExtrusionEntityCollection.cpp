@@ -33,6 +33,7 @@ ExtrusionEntityCollection& ExtrusionEntityCollection::operator=(const ExtrusionE
     for (size_t i = 0; i < this->entities.size(); ++i)
         this->entities[i] = this->entities[i]->clone();
     this->no_sort       = other.no_sort;
+    zaa_outer_order = other.zaa_outer_order;
     return *this;
 }
 
@@ -40,6 +41,7 @@ void ExtrusionEntityCollection::swap(ExtrusionEntityCollection &c)
 {
     std::swap(this->entities, c.entities);
     std::swap(this->no_sort, c.no_sort);
+    zaa_outer_order.swap(c.zaa_outer_order);
 }
 
 void ExtrusionEntityCollection::clear()
@@ -47,6 +49,7 @@ void ExtrusionEntityCollection::clear()
 	for (size_t i = 0; i < this->entities.size(); ++i)
 		delete this->entities[i];
     this->entities.clear();
+    zaa_outer_order.clear();
 }
 
 ExtrusionEntityCollection::operator ExtrusionPaths() const

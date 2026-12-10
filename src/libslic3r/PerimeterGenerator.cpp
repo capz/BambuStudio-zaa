@@ -623,7 +623,8 @@ static void detect_brigde_wall_arachne(const PerimeterGenerator &perimeter_gener
     }
 }
 
-static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& perimeter_generator, std::vector<PerimeterGeneratorArachneExtrusion>& pg_extrusions)
+static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& perimeter_generator, std::vector<PerimeterGeneratorArachneExtrusion>& pg_extrusions,
+                                                    std::unordered_map<const Arachne::ExtrusionLine*, std::pair<size_t, size_t>> *entity_ranges)
 {
     using ZPath = ClipperLib_Z::Path;
     using ZPaths = ClipperLib_Z::Paths;
@@ -775,6 +776,7 @@ static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& p
 
         bool apply_hole_compensation = extrusion->shouldApplyHoleCompensation();
 
+        const size_t first_entity = extrusion_coll.entities.size();
         // Append paths to collection.
         if (!paths.empty()) {
             if (extrusion->is_closed) {
@@ -827,6 +829,8 @@ static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& p
             }
         }
 
+        if (entity_ranges)
+            entity_ranges->emplace(extrusion, std::make_pair(first_entity, extrusion_coll.entities.size()));
     }
     if (perimeter_generator.print_config->z_direction_outwall_speed_continuous)
          extrusion_coll.loop_node_range.second = perimeter_generator.loop_nodes->size();
@@ -1457,6 +1461,10 @@ void PerimeterGenerator::process_classic()
             }
             // at this point, all loops should be in contours[0]
             ExtrusionEntityCollection entities = traverse_loops(*this, contours.front(), thin_walls);
+            // Classic's outer/inner traversal is the reverse of the original nested loops.
+            ExtrusionEntitiesPtr outer_order;
+            if (object_config->zaa_enabled && layer_id > 0 && config->wall_sequence != WallSequence::OuterInner)
+                outer_order.assign(entities.entities.rbegin(), entities.entities.rend());
             // if brim will be printed, reverse the order of perimeters so that
             // we continue inwards after having finished the brim
             // TODO: add test for perimeter order
@@ -1488,6 +1496,17 @@ void PerimeterGenerator::process_classic()
                     }
                     entities.entities = std::move( entities_reorder);
                 }
+
+            if (!outer_order.empty()) {
+                std::unordered_map<const ExtrusionEntity*, size_t> index;
+                for (size_t i = 0; i < entities.entities.size(); ++i)
+                    index.emplace(entities.entities[i], i);
+                for (const ExtrusionEntity *entity : outer_order) {
+                    const auto it = index.find(entity);
+                    if (it != index.end())
+                        entities.zaa_outer_order.push_back(it->second);
+                }
+            }
 
             //BBS: add node for loops
             if (!outwall_paths.empty() && this->layer_id > 0) {
@@ -1681,6 +1700,101 @@ void PerimeterGenerator::add_infill_contour_for_arachne( ExPolygons        infil
 
 // Thanks, Cura developers, for implementing an algorithm for generating perimeters with variable width (Arachne) that is based on the paper
 // "A framework for adaptive width control of dense contour-parallel toolpaths in fused deposition modeling"
+static std::vector<PerimeterGeneratorArachneExtrusion> order_arachne_walls(
+    std::vector<Arachne::VariableWidthLines>& total_perimeters, bool is_outer_wall_first)
+{
+    int start_perimeter = int(total_perimeters.size()) - 1;
+    int end_perimeter = -1;
+    int direction = -1;
+
+    if (is_outer_wall_first) {
+        start_perimeter = 0;
+        end_perimeter = int(total_perimeters.size());
+        direction = 1;
+    }
+
+    std::vector<Arachne::ExtrusionLine*> all_extrusions;
+    for (int perimeter_idx = start_perimeter; perimeter_idx != end_perimeter; perimeter_idx += direction) {
+        if (total_perimeters[perimeter_idx].empty())
+            continue;
+        for (Arachne::ExtrusionLine& wall : total_perimeters[perimeter_idx])
+            all_extrusions.emplace_back(&wall);
+    }
+
+    // Find topological order with constraints from extrusions_constrains.
+    std::vector<size_t>              blocked(all_extrusions.size(), 0); // Value indicating how many extrusions it is blocking (preceding extrusions) an extrusion.
+    std::vector<std::vector<size_t>> blocking(all_extrusions.size());   // Each extrusion contains a vector of extrusions that are blocked by this extrusion.
+    std::unordered_map<const Arachne::ExtrusionLine*, size_t> map_extrusion_to_idx;
+    for (size_t idx = 0; idx < all_extrusions.size(); idx++)
+        map_extrusion_to_idx.emplace(all_extrusions[idx], idx);
+
+    auto extrusions_constrains = Arachne::WallToolPaths::getRegionOrder(all_extrusions, is_outer_wall_first);
+    for (auto [before, after] : extrusions_constrains) {
+        auto after_it = map_extrusion_to_idx.find(after);
+        ++blocked[after_it->second];
+        blocking[map_extrusion_to_idx.find(before)->second].emplace_back(after_it->second);
+    }
+
+    std::vector<bool> processed(all_extrusions.size(), false);          // Indicate that the extrusion was already processed.
+    Point             current_position = all_extrusions.empty() ? Point::Zero() : all_extrusions.front()->junctions.front().p; // Some starting position.
+    std::vector<PerimeterGeneratorArachneExtrusion> ordered_extrusions;         // To store our result in. At the end we'll std::swap.
+    ordered_extrusions.reserve(all_extrusions.size());
+
+    while (ordered_extrusions.size() < all_extrusions.size()) {
+        size_t best_candidate = 0;
+        double best_distance_sqr = std::numeric_limits<double>::max();
+        bool   is_best_closed = false;
+
+        std::vector<size_t> available_candidates;
+        for (size_t candidate = 0; candidate < all_extrusions.size(); ++candidate) {
+            if (processed[candidate] || blocked[candidate])
+                continue; // Not a valid candidate.
+            available_candidates.push_back(candidate);
+        }
+
+        std::sort(available_candidates.begin(), available_candidates.end(), [&all_extrusions](const size_t a_idx, const size_t b_idx) -> bool {
+            return all_extrusions[a_idx]->is_closed < all_extrusions[b_idx]->is_closed;
+            });
+
+        for (const size_t candidate_path_idx : available_candidates) {
+            auto& path = all_extrusions[candidate_path_idx];
+
+            if (path->junctions.empty()) { // No vertices in the path. Can't find the start position then or really plan it in. Put that at the end.
+                if (best_distance_sqr == std::numeric_limits<double>::max()) {
+                    best_candidate = candidate_path_idx;
+                    is_best_closed = path->is_closed;
+                }
+                continue;
+            }
+
+            const Point candidate_position = path->junctions.front().p;
+            double      distance_sqr = (current_position - candidate_position).cast<double>().norm();
+            if (distance_sqr < best_distance_sqr) { // Closer than the best candidate so far.
+                if (path->is_closed || (!path->is_closed && best_distance_sqr != std::numeric_limits<double>::max()) || (!path->is_closed && !is_best_closed)) {
+                    best_candidate = candidate_path_idx;
+                    best_distance_sqr = distance_sqr;
+                    is_best_closed = path->is_closed;
+                }
+            }
+        }
+
+        auto& best_path = all_extrusions[best_candidate];
+        ordered_extrusions.push_back({ best_path, best_path->is_contour(), false });
+        processed[best_candidate] = true;
+        for (size_t unlocked_idx : blocking[best_candidate])
+            blocked[unlocked_idx]--;
+
+        if (!best_path->junctions.empty()) { //If all paths were empty, the best path is still empty. We don't upate the current position then.
+            if (best_path->is_closed)
+                current_position = best_path->junctions[0].p; //We end where we started.
+            else
+                current_position = best_path->junctions.back().p; //Pick the other end from where we started.
+        }
+    }
+
+    return ordered_extrusions;
+}
+
 void PerimeterGenerator::process_arachne()
 {
     // other perimeters
@@ -1869,99 +1983,12 @@ void PerimeterGenerator::process_arachne()
             return true;
         }());
 
-        int start_perimeter = int(total_perimeters.size()) - 1;
-        int end_perimeter = -1;
-        int direction = -1;
-
         bool is_outer_wall_first =
             this->config->wall_sequence == WallSequence::OuterInner || this->config->wall_sequence == WallSequence::InnerOuterInner;
         if (layer_id == 0) {
             is_outer_wall_first = this->config->wall_sequence == WallSequence::OuterInner;
         }
-        if (is_outer_wall_first) {
-            start_perimeter = 0;
-            end_perimeter = int(total_perimeters.size());
-            direction = 1;
-        }
-
-        std::vector<Arachne::ExtrusionLine*> all_extrusions;
-        for (int perimeter_idx = start_perimeter; perimeter_idx != end_perimeter; perimeter_idx += direction) {
-            if (total_perimeters[perimeter_idx].empty())
-                continue;
-            for (Arachne::ExtrusionLine& wall : total_perimeters[perimeter_idx])
-                all_extrusions.emplace_back(&wall);
-        }
-
-        // Find topological order with constraints from extrusions_constrains.
-        std::vector<size_t>              blocked(all_extrusions.size(), 0); // Value indicating how many extrusions it is blocking (preceding extrusions) an extrusion.
-        std::vector<std::vector<size_t>> blocking(all_extrusions.size());   // Each extrusion contains a vector of extrusions that are blocked by this extrusion.
-        std::unordered_map<const Arachne::ExtrusionLine*, size_t> map_extrusion_to_idx;
-        for (size_t idx = 0; idx < all_extrusions.size(); idx++)
-            map_extrusion_to_idx.emplace(all_extrusions[idx], idx);
-
-        auto extrusions_constrains = Arachne::WallToolPaths::getRegionOrder(all_extrusions, is_outer_wall_first);
-        for (auto [before, after] : extrusions_constrains) {
-            auto after_it = map_extrusion_to_idx.find(after);
-            ++blocked[after_it->second];
-            blocking[map_extrusion_to_idx.find(before)->second].emplace_back(after_it->second);
-        }
-
-        std::vector<bool> processed(all_extrusions.size(), false);          // Indicate that the extrusion was already processed.
-        Point             current_position = all_extrusions.empty() ? Point::Zero() : all_extrusions.front()->junctions.front().p; // Some starting position.
-        std::vector<PerimeterGeneratorArachneExtrusion> ordered_extrusions;         // To store our result in. At the end we'll std::swap.
-        ordered_extrusions.reserve(all_extrusions.size());
-
-        while (ordered_extrusions.size() < all_extrusions.size()) {
-            size_t best_candidate = 0;
-            double best_distance_sqr = std::numeric_limits<double>::max();
-            bool   is_best_closed = false;
-
-            std::vector<size_t> available_candidates;
-            for (size_t candidate = 0; candidate < all_extrusions.size(); ++candidate) {
-                if (processed[candidate] || blocked[candidate])
-                    continue; // Not a valid candidate.
-                available_candidates.push_back(candidate);
-            }
-
-            std::sort(available_candidates.begin(), available_candidates.end(), [&all_extrusions](const size_t a_idx, const size_t b_idx) -> bool {
-                return all_extrusions[a_idx]->is_closed < all_extrusions[b_idx]->is_closed;
-                });
-
-            for (const size_t candidate_path_idx : available_candidates) {
-                auto& path = all_extrusions[candidate_path_idx];
-
-                if (path->junctions.empty()) { // No vertices in the path. Can't find the start position then or really plan it in. Put that at the end.
-                    if (best_distance_sqr == std::numeric_limits<double>::max()) {
-                        best_candidate = candidate_path_idx;
-                        is_best_closed = path->is_closed;
-                    }
-                    continue;
-                }
-
-                const Point candidate_position = path->junctions.front().p;
-                double      distance_sqr = (current_position - candidate_position).cast<double>().norm();
-                if (distance_sqr < best_distance_sqr) { // Closer than the best candidate so far.
-                    if (path->is_closed || (!path->is_closed && best_distance_sqr != std::numeric_limits<double>::max()) || (!path->is_closed && !is_best_closed)) {
-                        best_candidate = candidate_path_idx;
-                        best_distance_sqr = distance_sqr;
-                        is_best_closed = path->is_closed;
-                    }
-                }
-            }
-
-            auto& best_path = all_extrusions[best_candidate];
-            ordered_extrusions.push_back({ best_path, best_path->is_contour(), false });
-            processed[best_candidate] = true;
-            for (size_t unlocked_idx : blocking[best_candidate])
-                blocked[unlocked_idx]--;
-
-            if (!best_path->junctions.empty()) { //If all paths were empty, the best path is still empty. We don't upate the current position then.
-                if (best_path->is_closed)
-                    current_position = best_path->junctions[0].p; //We end where we started.
-                else
-                    current_position = best_path->junctions.back().p; //Pick the other end from where we started.
-            }
-        }
+        auto ordered_extrusions = order_arachne_walls(total_perimeters, is_outer_wall_first);
 
         // BBS. adjust wall generate seq
         if (this->config->wall_sequence == WallSequence::InnerOuterInner) {
@@ -2007,7 +2034,17 @@ void PerimeterGenerator::process_arachne()
             }
         }
 
-        if (ExtrusionEntityCollection extrusion_coll = traverse_extrusions(*this, ordered_extrusions); !extrusion_coll.empty())
+        const bool need_outer_order = object_config->zaa_enabled && layer_id > 0 && config->wall_sequence != WallSequence::OuterInner;
+        std::unordered_map<const Arachne::ExtrusionLine*, std::pair<size_t, size_t>> entity_ranges;
+        const auto outer_order = need_outer_order ? order_arachne_walls(total_perimeters, true) : std::vector<PerimeterGeneratorArachneExtrusion>{};
+        ExtrusionEntityCollection extrusion_coll = traverse_extrusions(*this, ordered_extrusions, need_outer_order ? &entity_ranges : nullptr);
+        for (const auto& wall : outer_order) {
+            const auto it = entity_ranges.find(wall.extrusion);
+            if (it != entity_ranges.end())
+                for (size_t idx = it->second.first; idx < it->second.second; ++idx)
+                    extrusion_coll.zaa_outer_order.push_back(idx);
+        }
+        if (!extrusion_coll.empty())
             this->loops->append(extrusion_coll);
 
         const coord_t spacing = (total_perimeters.size() == 1) ? ext_perimeter_spacing2 : perimeter_spacing;
