@@ -170,6 +170,8 @@ set(lisbslic3r_sources
     GCode/RetractWhenCrossingPerimeters.hpp
     GCode/SpiralVase.cpp
     GCode/SpiralVase.hpp
+    ZContour.cpp
+    ZContour.hpp
     GCode/SeamPlacer.cpp
     GCode/SeamPlacer.hpp
     GCode/ToolOrdering.cpp

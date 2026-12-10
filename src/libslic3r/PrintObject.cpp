@@ -1148,7 +1148,8 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "interlocking_beam_width") {
             steps.emplace_back(posSlice);
 		} else if (
-               opt_key == "elefant_foot_compensation"
+               opt_key == "zaa_enabled"
+            || opt_key == "elefant_foot_compensation"
             || opt_key == "support_top_z_distance"
             || opt_key == "support_bottom_z_distance"
             || opt_key == "xy_hole_compensation"

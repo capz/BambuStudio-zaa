@@ -5597,6 +5597,13 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(0));
 
+    def = this->add("zaa_enabled", coBool);
+    def->label = L("Enable Z anti-aliasing");
+    def->category = L("Quality");
+    def->tooltip = L("Follow the model surface with small Z adjustments. Layers with adjusted paths print outer walls first.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("wall_generator", coEnum);
     def->label = L("Wall generator");
     def->category = L("Quality");
