@@ -312,8 +312,13 @@ void Layer::make_perimeters()
 Polygons Layer::wave_overhang_filled_area() const
 {
     Polygons filled_area;
-    for (const LayerRegion *layerm : m_regions)
-        append(filled_area, layerm->wave_overhang_filled_area());
+    for (const LayerRegion *layerm : m_regions) {
+        const PrintRegionConfig &config = layerm->region().config();
+        // A support preview may reuse slices after a process setting changes.
+        // Cached coverage is authoritative only while this region still prints waves.
+        if (config.wave_overhangs.value && config.wall_loops.value > 0)
+            append(filled_area, layerm->wave_overhang_filled_area());
+    }
     return filled_area.empty() ? Polygons{} : union_(filled_area);
 }
 

@@ -3180,11 +3180,20 @@ void PrintObject::generate_support_preview()
 
     // Support painting previews must use the same successful-wave coverage as a
     // full slice. Keep the existing slice-only preview path for ordinary profiles.
+    bool has_wave_material = false;
     for (const PrintRegion &region : this->all_regions()) {
         if (region.config().wave_overhangs.value && region.config().wall_loops.value > 0) {
+            has_wave_material = true;
             this->make_perimeters();
             break;
         }
+    }
+    if (!has_wave_material) {
+        // Turning waves off invalidates walls without necessarily rebuilding the
+        // slices used by support painting. Discard coverage from that old setting.
+        for (Layer *layer : m_layers)
+            for (LayerRegion *region : layer->regions())
+                region->set_wave_overhang_filled_area({});
     }
     this->generate_support_material();
     boost::posix_time::ptime ts3 = boost::posix_time::microsec_clock::local_time();

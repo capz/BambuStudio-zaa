@@ -657,7 +657,11 @@ std::tuple<std::vector<ExtrusionPaths>, Polygons> generate(
         Polygons real_overhang     = intersection(wave_cover_area, overhangs);
         if (real_overhang.empty())
             wave_cover_area.clear();
-        else if (! should_generate_waves_for_region(wave_cover_area, overhang, real_overhang, anchors, inset_anchors, overhang_flow, use_instead_of_bridges))
+        // Shell insets must not change whether the unsupported span has two
+        // viable bridge anchors. Classify the original region before reserving
+        // any generated shell band, which may no longer touch those anchors.
+        else if (! should_generate_waves_for_region(overhang_to_cover, overhang, intersection(overhang_to_cover, overhangs),
+                                                   anchors, inset_anchors, overhang_flow, use_instead_of_bridges))
             wave_cover_area.clear();
 
         ExtrusionPaths &overhang_region = wave_paths.emplace_back();
@@ -675,7 +679,11 @@ std::tuple<std::vector<ExtrusionPaths>, Polygons> generate(
 
             for (const ExPolygon &split_wave_cover : split_wave_covers) {
                 Polygons wave_cover_polygons = to_polygons(split_wave_cover);
-                Polylines seeds = base_seeds.empty() ? Polylines{} : intersection_pl(base_seeds, wave_cover_polygons);
+                // With generated shells the support boundary lies outside the
+                // inset wave cover. Keep those seeds until the initial inflation
+                // crosses the reserved shell band, then clip the seeded area.
+                Polylines seeds = additional_shell_count > 0 ? base_seeds :
+                    (base_seeds.empty() ? Polylines{} : intersection_pl(base_seeds, wave_cover_polygons));
                 if (seeds.empty())
                     continue;
 

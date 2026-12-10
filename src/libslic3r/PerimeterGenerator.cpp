@@ -993,7 +993,7 @@ void PerimeterGenerator::apply_wave_overhangs(const Surface &surface, int perime
     if (regions.empty() || filled_area.empty())
         return;
 
-    const ExPolygons filled = to_expolygons(filled_area);
+    const ExPolygons filled = union_ex(filled_area);
     const coord_t shell_width = coord_t(0.5 * ext_perimeter_flow.scaled_width() + ext_perimeter_flow.scaled_spacing()) +
                                 (kept_perimeters - 1) * perimeter_flow.scaled_spacing();
     const coord_t margin = std::max<coord_t>(1, ext_perimeter_flow.scaled_spacing() / 2);

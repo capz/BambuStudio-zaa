@@ -14,7 +14,8 @@ namespace {
 // supplied coverage represents a successfully printed shelf on its first layer.
 size_t shelf_support_layers(SupportType type, SupportMaterialStyle style,
                             bool completed_wave, bool skip_wave_support, bool enforcer,
-                            bool use_preview = false, bool enable_waves = false, int wall_count = 3)
+                            bool use_preview = false, bool enable_waves = false, int wall_count = 3,
+                            bool disable_waves_after_preview = false)
 {
     Model model;
     ModelObject *model_object = model.add_object();
@@ -36,9 +37,9 @@ size_t shelf_support_layers(SupportType type, SupportMaterialStyle style,
         {"enable_support", "1"}, {"bridge_no_support", "0"},
         {"support_remove_small_overhang", "0"}, {"support_critical_regions_only", "0"},
         {"support_on_build_plate_only", "0"}, {"support_top_z_distance", "0.2"},
-        {"support_remaining_areas_after_wave_overhangs", skip_wave_support ? "1" : "0"}
+        {"support_remaining_areas_after_wave_overhangs", (use_preview ? skip_wave_support : !skip_wave_support) ? "1" : "0"}
     });
-    config.set_key_value("wave_overhangs", new ConfigOptionBool(enable_waves));
+    config.set_key_value("wave_overhangs", new ConfigOptionBool(use_preview ? enable_waves : true));
     config.set_key_value("wall_loops", new ConfigOptionInt(wall_count));
     config.set_key_value("support_type", new ConfigOptionEnum<SupportType>(type));
     config.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(style));
@@ -48,9 +49,23 @@ size_t shelf_support_layers(SupportType type, SupportMaterialStyle style,
     print.auto_assign_extruders(model_object);
     print.apply(model, config);
     REQUIRE(print.objects().size() == 1);
-    PrintObject *object = print.objects().front();
+    PrintObject *object = print.get_object(0);
     object->slice();
     REQUIRE(object->layer_count() > 2);
+    if (!use_preview) {
+        // Establish valid walls through the public lifecycle before supplying
+        // controlled successful coverage. Changing only the exclusion option
+        // invalidates support while leaving those walls cached.
+        object->generate_support_preview();
+        REQUIRE(object->is_step_done(posPerimeters));
+        config.set_key_value("support_remaining_areas_after_wave_overhangs", new ConfigOptionBool(skip_wave_support));
+        print.apply(model, config);
+        object = print.get_object(0);
+        REQUIRE(object->is_step_done(posPerimeters));
+        for (Layer *layer : object->layers())
+            for (LayerRegion *region : layer->regions())
+                region->set_wave_overhang_filled_area({});
+    }
     if (completed_wave) {
         bool shelf_covered = false;
         for (size_t layer_id = 1; layer_id < object->layer_count(); ++layer_id) {
@@ -75,7 +90,26 @@ size_t shelf_support_layers(SupportType type, SupportMaterialStyle style,
             CHECK(has_successful_waves);
         }
     } else
-        object->generate_support_material();
+        object->generate_support_preview();
+    if (disable_waves_after_preview) {
+        REQUIRE(use_preview);
+        REQUIRE(enable_waves);
+        PrintObject *original_object = object;
+        config.set_key_value("wave_overhangs", new ConfigOptionBool(false));
+        print.apply(model, config);
+        object = print.get_object(0);
+        REQUIRE(object == original_object);
+        REQUIRE_FALSE(object->is_step_done(posPerimeters));
+        // Disabled regions must stop suppressing support immediately, even
+        // before the slice-only preview discards their old cached coverage.
+        for (const Layer *layer : object->layers())
+            CHECK(layer->wave_overhang_filled_area().empty());
+        object->generate_support_preview();
+        CHECK_FALSE(object->is_step_done(posPerimeters));
+        for (const Layer *layer : object->layers())
+            for (const LayerRegion *region : layer->regions())
+                CHECK(region->wave_overhang_filled_area().empty());
+    }
     size_t nonempty_support_layers = 0;
     for (const SupportLayer *layer : object->support_layers())
         if (!layer->support_fills.entities.empty())
@@ -93,6 +127,9 @@ TEST_CASE("Support painting previews build walls only for enabled wave material"
     }
     SECTION("Zero-wall profiles retain the slice-only preview") {
         shelf_support_layers(stNormalAuto, smsGrid, false, true, false, true, true, 0);
+    }
+    SECTION("Turning waves off restores support on the same cached print object") {
+        CHECK(shelf_support_layers(stNormalAuto, smsGrid, false, true, false, true, true, 3, true) > 0);
     }
 }
 

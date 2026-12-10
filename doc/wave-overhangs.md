@@ -27,6 +27,20 @@ This feature is experimental. Large spans may warp, and suitable cooling, flow
 and speed depend on the material and printer. Check the sliced preview and
 validate a small physical print before using it on a larger model.
 
+## Regression tests
+
+Configure the normal build with `-DSLIC3R_BUILD_TESTS=ON`, then build and run the
+focused target:
+
+```sh
+cmake --build build --target wave_overhang_tests
+ctest --test-dir build -R '^wave_overhang_tests$' --output-on-failure
+```
+
+The focused target covers wave geometry and holes, both wall generators,
+exported speed/flow/fan/travel behavior, and normal/tree/organic supports with
+explicit enforcers. It can run independently of the older general test suites.
+
 ## Attribution
 
 Ported from [stmcculloch/PrusaSlicer-WaveOverhangs](https://github.com/stmcculloch/PrusaSlicer-WaveOverhangs)

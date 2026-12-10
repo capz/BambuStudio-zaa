@@ -5,6 +5,7 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExtrusionEntityCollection.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Preset.hpp"
 #include "libslic3r/PerimeterGenerator.hpp"
 #include "libslic3r/GCode.hpp"
 #include "libslic3r/GCode/GCodeEditor.hpp"
@@ -93,7 +94,10 @@ TEST_CASE("Wave paths and their coverage mask preserve holes", "[WaveOverhangs]"
         for (const ExtrusionPath &path : region) {
             CHECK(intersection_pl(Polylines{path.polyline}, hole).empty());
             // Check the physical bead, not only its center line. Geometry uses scaled coordinates.
-            CHECK(intersection(path.polygons_covered_by_width(), hole).empty());
+            const Polygons bead_overlap = intersection(path.polygons_covered_by_width(), hole);
+            INFO("width=" << path.width << ", shell=" << path.is_wave_overhang_shell
+                << ", bead overlap mm^2=" << Slic3r::area(bead_overlap) * SCALING_FACTOR * SCALING_FACTOR);
+            CHECK(bead_overlap.empty());
         }
 }
 
@@ -125,7 +129,7 @@ TEST_CASE("Bridge-friendly spans are replaced only when requested", "[WaveOverha
 TEST_CASE("Wave extrusion behavior survives copying and clipping", "[WaveOverhangs]")
 {
     ExtrusionPath original(erOverhangPerimeter, 0.1, 0.4f, 0.2f);
-    original.polyline = Polyline{{Point::new_scale(0, 0), Point::new_scale(10, 0)}};
+    original.polyline = Polyline{Point::new_scale(0, 0), Point::new_scale(10, 0)};
     original.is_wave_overhang = true;
     original.is_wave_overhang_shell = true;
     original.set_reverse();
@@ -161,6 +165,14 @@ TEST_CASE("Wave extrusion behavior survives copying and clipping", "[WaveOverhan
     CHECK_FALSE(original.can_merge(ordinary));
     ordinary.is_wave_overhang = true;
     CHECK_FALSE(original.can_merge(ordinary));
+
+    ExtrusionPath closed(original);
+    closed.polyline = rectangle(0, 0, 10, 10).contour.split_at_first_point();
+    ExtrusionLoop loop(ExtrusionPaths{closed});
+    loop.split_at(Point::new_scale(5, 0), false);
+    REQUIRE_FALSE(loop.paths.empty());
+    for (const auto &part : loop.paths)
+        check_metadata(part);
 }
 
 TEST_CASE("Wave options default to opt-in and round-trip process settings", "[WaveOverhangs][Config]")
@@ -198,6 +210,8 @@ TEST_CASE("Wave options default to opt-in and round-trip process settings", "[Wa
     roundtrip.apply(applied);
     for (const auto &[key, value] : settings) {
         INFO(key);
+        const auto &process_keys = Preset::print_options();
+        CHECK(std::find(process_keys.begin(), process_keys.end(), key) != process_keys.end());
         CHECK(roundtrip.opt_serialize(key) == config.opt_serialize(key));
     }
     CHECK(applied.wave_overhang_pattern.value == WaveOverhangPattern::Monotonic);
@@ -226,15 +240,22 @@ TEST_CASE("Both wall engines replace infill only where anchored waves succeed", 
 {
     const bool arachne = GENERATE(false, true);
     const bool enabled = GENERATE(false, true);
-    INFO("Arachne=" << arachne << ", waves=" << enabled);
+    const bool with_hole = GENERATE(false, true);
+    INFO("Arachne=" << arachne << ", waves=" << enabled << ", hole=" << with_hole);
     PrintRegionConfig region;
     PrintObjectConfig object;
     PrintConfig print;
     region.wall_loops.value = 3;
     region.wave_overhangs.value = enabled;
+    region.wave_overhang_outer_perimeters.value = with_hole ? 2 : 1;
     object.top_one_wall_type.value = TopOneWallType::None;
     const ExPolygons lower{rectangle(0, 0, 20, 30)};
-    const ExPolygons upper{rectangle(0, 0, 60, 30)};
+    ExPolygons upper{rectangle(0, 0, 60, 30)};
+    const Polygons hole{rectangle(32, 8, 42, 22).contour};
+    if (with_hole) {
+        upper.front().holes.emplace_back(hole.front());
+        upper.front().holes.back().make_clockwise();
+    }
     SurfaceCollection slices, fills;
     slices.append(upper, stInternal);
     ExtrusionEntityCollection loops, gaps;
@@ -256,23 +277,36 @@ TEST_CASE("Both wall engines replace infill only where anchored waves succeed", 
     REQUIRE_FALSE(loops.empty());
 
     const ExtrusionEntityCollection flattened = loops.flatten();
-    Polylines wave_lines;
+    Polylines wave_lines, kept_lines;
     bool retained_shell = false;
+    const auto collect_path = [&](const ExtrusionPath &path) {
+        if (path.is_wave_overhang && !path.is_wave_overhang_shell)
+            wave_lines.emplace_back(path.polyline);
+        if (path.perimeter_index >= 0 && path.perimeter_index < region.wave_overhang_outer_perimeters.value)
+            kept_lines.emplace_back(path.polyline);
+        retained_shell |= path.is_wave_overhang_shell;
+    };
     for (const auto *entity : flattened.entities) {
-        if (const auto *path = dynamic_cast<const ExtrusionPath *>(entity)) {
-            if (path->is_wave_overhang && !path->is_wave_overhang_shell)
-                wave_lines.emplace_back(path->polyline);
-            retained_shell |= path->is_wave_overhang_shell;
-        } else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(entity)) {
+        if (const auto *path = dynamic_cast<const ExtrusionPath *>(entity))
+            collect_path(*path);
+        else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(entity))
             for (const auto &path : loop->paths)
-                retained_shell |= path.is_wave_overhang_shell;
-        } else if (const auto *multi = dynamic_cast<const ExtrusionMultiPath *>(entity)) {
-            for (const auto &path : multi->paths) {
-                if (path.is_wave_overhang && !path.is_wave_overhang_shell)
-                    wave_lines.emplace_back(path.polyline);
-                retained_shell |= path.is_wave_overhang_shell;
-            }
-        }
+                collect_path(path);
+        else if (const auto *multi = dynamic_cast<const ExtrusionMultiPath *>(entity))
+            for (const auto &path : multi->paths)
+                collect_path(path);
+    }
+    if (with_hole) {
+        CHECK(intersection(coverage, hole).empty());
+        CHECK(intersection_pl(wave_lines, hole).empty());
+        CHECK(intersection(to_polygons(fills.surfaces), hole).empty());
+        // Both requested wall shells must survive around the inner boundary,
+        // including the second shell's ordinary inner-wall extrusion role.
+        const Polylines around_hole = intersection_pl(kept_lines, offset(hole, float(scale_(1.2))));
+        double retained_length = 0.;
+        for (const auto &line : around_hole)
+            retained_length += unscale<double>(line.length());
+        CHECK(retained_length > 2. * hole.front().length() * SCALING_FACTOR);
     }
     if (enabled) {
         REQUIRE_FALSE(wave_lines.empty());
@@ -344,6 +378,9 @@ TEST_CASE("Exported waves honor speed flow cooling and ordinary travel restorati
             {"sparse_infill_density", "0%"}, {"top_shell_layers", "1"}, {"bottom_shell_layers", "1"},
             {"brim_type", "no_brim"}, {"skirt_loops", "0"}
         });
+        // This project-only identity is supplied by the preset bundle in the app,
+        // and is required by full-print filament time estimation.
+        config.set_deserialize_strict("filament_self_index", "1");
         config.set_key_value("wave_overhang_flow_ratio", new ConfigOptionFloat(flow_ratio));
         TriangleMesh stepped = make_cube(8, 12, 0.8);
         TriangleMesh shelf = make_cube(20, 12, 0.8);
