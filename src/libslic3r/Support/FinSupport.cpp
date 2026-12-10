@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 namespace Slic3r {
@@ -344,6 +345,28 @@ bool sufficiently_covered(const ExPolygon &region, const Polygons &covered, doub
     return area(missed) <= 0.1 * region.area() && offset_ex(missed, -0.5 * bead_width).empty();
 }
 
+Polygons bead_supported_area(const Layer &layer, const Layer &below)
+{
+    if (layer.regions().empty() || below.regions().empty())
+        return {};
+
+    float width = std::numeric_limits<float>::max();
+    for (const Layer *current : {&layer, &below})
+        for (const LayerRegion *region : current->regions())
+            width = std::min(width, float(region->flow(frExternalPerimeter).scaled_width()));
+
+    // Use the automatic overhang detector's half-bead allowance. Only apply
+    // it to islands with at least a bead of solid overlap on the layer below.
+    const float half_width = 0.5f * width;
+    Polygons supported;
+    for (const ExPolygon &island : layer.lslices) {
+        const ExPolygons overlap = intersection_ex(ExPolygons{island}, below.lslices);
+        if (!offset_ex(overlap, -half_width).empty())
+            polygons_append(supported, intersection(offset(overlap, half_width), island));
+    }
+    return supported;
+}
+
 void append_wall(AcceptedLayer &accepted, WallLayer &&wall, const Flow &flow, const TineMaterial &tines, size_t layer)
 {
     polygons_append(accepted.footprint, std::move(wall.footprint));
@@ -639,17 +662,35 @@ bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &re
     Polygons lower_keepout;
     double seat_margin = 0.;
     const double z_gap = std::max(0., config.support_top_z_distance.value);
+    const size_t enforced_layers = size_t(std::max(0, config.enforce_support_layers.value));
 
     for (size_t i = 1; i < regions.overhangs.size(); ++i) {
         check_cancellation(object);
         if (regions.overhangs[i].empty())
             continue;
+        const ExPolygons overhangs_on_layer = union_ex(regions.overhangs[i]);
+        std::optional<Polygons> supported_area;
+        const auto redundant_fin = [&](const ExPolygon &region) {
+            if (!config.support_remove_small_overhang.value || i < enforced_layers)
+                return false;
+            if (i < regions.enforcers.size() && overlaps(to_polygons(region), regions.enforcers[i]))
+                return false;
+            if (!supported_area)
+                supported_area = bead_supported_area(*layers[i], *layers[i - 1]);
+            return diff_ex(region, *supported_area).empty();
+        };
+
         const double contact_z = layers[i]->bottom_z();
         const double top_limit = contact_z - z_gap;
         size_t end = i;
         while (end > 0 && layers[end - 1]->print_z > top_limit + EPSILON)
             --end;
-        if (end == 0 || layers[end - 1]->print_z > height_limit ||
+        if (end == 0) {
+            if (std::all_of(overhangs_on_layer.begin(), overhangs_on_layer.end(), redundant_fin))
+                continue;
+            return false;
+        }
+        if (layers[end - 1]->print_z > height_limit ||
             contact_z - layers[end - 1]->print_z > z_gap + layers[end]->height + EPSILON)
             return false;
         const size_t top = end - 1;
@@ -663,7 +704,7 @@ bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &re
             lower_keepout = union_(lower_keepout);
         }
 
-        for (const ExPolygon &region : union_ex(regions.overhangs[i])) {
+        for (const ExPolygon &region : overhangs_on_layer) {
             const double width = flows[top].scaled_width();
             Polygons &covered = coverage_by_layer[top];
             if (sufficiently_covered(region, covered, width))
@@ -720,8 +761,11 @@ bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &re
                 if ((fits = sufficiently_covered(region, trial_coverage, width)))
                     break;
             }
-            if (!fits)
+            if (!fits) {
+                if (redundant_fin(region))
+                    continue;
                 return false;
+            }
 
             covered = union_(trial_coverage);
             for (FinWall &wall : walls)
