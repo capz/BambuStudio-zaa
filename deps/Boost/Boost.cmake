@@ -11,11 +11,16 @@ if (APPLE AND CMAKE_OSX_ARCHITECTURES)
     message(STATUS "BOOST param: ${_context_abi_line} ${_context_arch_line}")
 endif ()
 
+set(_boost_process_dir "libs/process")
+if (BINARY_DIR_REL)
+    set(_boost_process_dir "${BINARY_DIR_REL}/dep_Boost-prefix/src/dep_Boost/libs/process")
+endif ()
+
 bambustudio_add_cmake_project(Boost
     URL "https://github.com/boostorg/boost/releases/download/boost-1.84.0/boost-1.84.0.tar.gz"
     URL_HASH SHA256=4d27e9efed0f6f152dc28db6430b9d3dfb40c0345da7342eaa5a987dde57bd95
     LIST_SEPARATOR |
-    PATCH_COMMAND git apply --verbose --ignore-space-change --whitespace=fix ${CMAKE_CURRENT_LIST_DIR}/0001-FIX-OBS-cannot-start-streaming-on-MAC.patch
+    PATCH_COMMAND git apply -p3 --directory "${_boost_process_dir}" --verbose --ignore-space-change --whitespace=fix ${CMAKE_CURRENT_LIST_DIR}/0001-FIX-OBS-cannot-start-streaming-on-MAC.patch
     CMAKE_ARGS
         -DBOOST_EXCLUDE_LIBRARIES:STRING=contract|fiber|numpy|wave|test
         -DBOOST_LOCALE_ENABLE_ICU:BOOL=OFF # do not link to libicu, breaks compatibility between distros

@@ -7,125 +7,121 @@ on:
       cache-path:
         required: true
         type: string
+      dependency-artifact-id:
+        type: string
       os:
         required: true
         type: string
       arch:
         required: false
         type: string
+      source-ref:
+        type: string
+      release-version:
+        type: string
 
 jobs:
   build_bambu:
     name: Build BambuStudio
     runs-on: ${{ inputs.os }}
-    env:
-      date:
-      ver:
-      ver_pure:
-
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.source-ref }}
           lfs: 'true'
 
-      - name: load cached deps
-        uses: actions/cache@v5
+      - name: Restore cached dependencies
+        if: inputs.dependency-artifact-id == ''
+        uses: actions/cache/restore@v5
         with:
           path: ${{ inputs.cache-path }}
           key: ${{ inputs.cache-key }}
           fail-on-cache-miss: true
 
-      - name: Get the version and date on Ubuntu and macOS
-        if: inputs.os != 'windows-latest'
+      - name: Download dependencies from this run
+        if: inputs.dependency-artifact-id != ''
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ inputs.dependency-artifact-id }}
+          path: ${{ runner.temp }}/bambu-dependencies
+          merge-multiple: true
+
+      - name: Unpack Windows dependencies
+        if: inputs.dependency-artifact-id != '' && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          DEPS_PATH: ${{ inputs.cache-path }}
         run: |
-          ver_pure=$(grep 'set(SLIC3R_VERSION' version.inc | cut -d '"' -f2)
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            ver="PR-${{ github.event.number }}"
-          else
-            ver=V$ver_pure
+          $archives = @(Get-ChildItem "$env:RUNNER_TEMP/bambu-dependencies" -Filter '*.zip' -File)
+          if ($archives.Count -ne 1) { throw 'Expected one Windows dependency archive' }
+          Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $env:DEPS_PATH
+
+      - name: Unpack macOS or Linux dependencies
+        if: inputs.dependency-artifact-id != '' && runner.os != 'Windows'
+        shell: bash
+        env:
+          DEPS_DIR: ${{ runner.os == 'macOS' && 'deps' || 'deps/build' }}
+        run: |
+          archives=("$RUNNER_TEMP/bambu-dependencies/"*.tar.gz)
+          if [[ "${#archives[@]}" != 1 || ! -f "${archives[0]}" ]]; then
+            echo 'Expected one dependency archive' >&2
+            exit 1
           fi
-          echo "ver=$ver" >> $GITHUB_ENV
-          echo "ver_pure=$ver_pure" >> $GITHUB_ENV
-          echo "date=$(date +'%Y%m%d')" >> $GITHUB_ENV
+          mkdir -p "$DEPS_DIR"
+          tar -xzf "${archives[0]}" -C "$DEPS_DIR"
+
+      - name: Set the package version
+        env:
+          RELEASE_VERSION: ${{ inputs.release-version }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            ver="V$RELEASE_VERSION"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              ver="PR$PR_NUMBER"
+            else
+              ver="PR-$PR_NUMBER"
+            fi
+          else
+            ver="V$(grep '^set(SLIC3R_VERSION ' version.inc | cut -d '"' -f2)"
+          fi
+          echo "ver=$ver" >> "$GITHUB_ENV"
         shell: bash
 
-      - name: Get the version and date on Windows
-        if: inputs.os == 'windows-latest'
-        run: |
-          $date = Get-Date -Format 'yyyyMMdd'
-          $ref = "${{ github.ref }}"
-          $eventName = "${{ github.event_name }}"
-          $prNumber = "${{ github.event.number }}"
+      - name: Set up CMake for the native application
+        if: runner.os != 'Linux'
+        uses: ./.github/actions/setup-cmake
 
-          if ($eventName -eq 'pull_request') {
-              $ver = "PR" + $prNumber
-          } else {
-              $versionContent = Get-Content version.inc -Raw
-              if ($versionContent -match 'set\(SLIC3R_VERSION "(.*?)"\)') {
-                  $ver = $matches[1]
-              }
-              $ver = "V$ver"
-          }
-
-          echo "ver=$ver" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
-          echo "date=$date" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
-          echo "date: ${{ env.date }} version: ${{ env.ver }}"
-        shell: pwsh
-
-  #   Mac
-      - name: Build slicer mac
-        if: inputs.os == 'macos-15-intel'
+      - name: Build and pack the macOS app
+        if: runner.os == 'macOS'
+        env:
+          BUILD_ARCH: ${{ inputs.arch }}
         working-directory: ${{ github.workspace }}
         run: |
           brew install automake texinfo
-          brew unlink cmake || true
-          brew tap-new $USER/old-cmake
-          brew extract --version=3.31.0 cmake $USER/old-cmake
-          brew install $USER/old-cmake/cmake@3.31.0
-          brew link --overwrite cmake@3.31.0
-          brew pin cmake@3.31.0
-          ./BuildMac.sh -s -x -a x86_64 -t 10.15 -1
-
-      - name: Build slicer mac
-        if: inputs.os == 'macos-15'
-        working-directory: ${{ github.workspace }}
-        run: |
-          brew install automake texinfo
-          brew unlink cmake || true
-          brew tap-new $USER/old-cmake
-          brew extract --version=3.31.0 cmake $USER/old-cmake
-          brew install $USER/old-cmake/cmake@3.31.0
-          brew link --overwrite cmake@3.31.0
-          brew pin cmake@3.31.0
-          ./BuildMac.sh -s -x -a universal -t 10.15 -1
-
-      - name: pack mac app
-        if: github.ref != 'refs/heads/main' && (inputs.os == 'macos-15-intel' || inputs.os == 'macos-15')
-        working-directory: ${{ github.workspace }}
-        run: zip -r BambuStudio_Mac_${{inputs.arch}}_${{ env.ver }}.zip ${{ github.workspace }}/build
+          ./BuildMac.sh -s -x -a "$BUILD_ARCH" -t 10.15 -1
+          bundle="build/$BUILD_ARCH/BambuStudio/BambuStudio.app"
+          test -x "$bundle/Contents/MacOS/BambuStudio"
+          ditto -c -k --sequesterRsrc --keepParent "$bundle" "BambuStudio_Mac_${BUILD_ARCH}_${ver}.zip"
 
       - name: Upload artifacts mac
-        if: inputs.os == 'macos-15-intel' || inputs.os == 'macos-15'
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@v6
         with:
-          name: BambuStudio_Mac_${{inputs.arch}}_${{ env.ver }}
-          path: ${{ github.workspace }}/BambuStudio_Mac_${{inputs.arch}}_${{ env.ver }}.zip
+          name: ${{ inputs.release-version && 'release-' || '' }}BambuStudio_Mac_${{ inputs.arch }}_${{ env.ver }}
+          path: BambuStudio_Mac_${{ inputs.arch }}_${{ env.ver }}.zip
+          if-no-files-found: error
+          overwrite: ${{ inputs.release-version != '' }}
 
   # Windows
-      - name: setup MSVC
-        if: inputs.os == 'windows-latest'
-        uses: microsoft/setup-msbuild@v2
-
-      - name: Install nsis and pkgconfig
-        if: inputs.os == 'windows-latest'
-        run: |
-          dir "C:/Program Files (x86)/Windows Kits/10/Include"
-          choco install nsis
-          choco install pkgconfiglite
+      - name: Install pkgconfig
+        if: runner.os == 'Windows'
+        run: choco install pkgconfiglite
 
       - name: Build slicer Win
-        if: inputs.os == 'windows-latest'
+        if: runner.os == 'Windows'
         working-directory: ${{ github.workspace }}
         run: |
           mkdir build
@@ -133,30 +129,22 @@ jobs:
           cmake .. -G "Visual Studio 17 2022" -A X64 -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 -DCMAKE_PREFIX_PATH="${{ github.workspace }}\deps\build\BambuStudio_dep\usr\local" -DCMAKE_INSTALL_PREFIX="../install-dir" -DCMAKE_BUILD_TYPE=Release -DWIN10SDK_PATH="C:/Program Files (x86)/Windows Kits/10/Include/10.0.22000.0"
           cmake --build . --target install --config Release -- -m
 
-      # - name: Create installer Win
-      #   if: inputs.os == 'windows-latest'
-      #   working-directory: ${{ github.workspace }}/build
-      #   run: |
-      #     cpack -G NSIS
-
       - name: Pack app
-        if: inputs.os == 'windows-latest'
+        if: runner.os == 'Windows'
         working-directory: ${{ github.workspace }}
         shell: cmd
-        run: '"C:/Program Files/7-Zip/7z.exe" a -tzip BambuStudio_Windows_${{ env.ver }}_portable.zip ${{ github.workspace }}/install-dir'
-
-      # - name: Pack PDB
-      #   if: inputs.os == 'windows-latest'
-      #   working-directory: ${{ github.workspace }}/build/src/Release
-      #   shell: cmd
-      #   run: '"C:/Program Files/7-Zip/7z.exe" a -m0=lzma2 -mx9 Debug_PDB_${{ env.ver }}_for_developers_only.7z  *.pdb'
+        run: |
+          if not exist "install-dir\bambu-studio.exe" exit /b 1
+          "C:/Program Files/7-Zip/7z.exe" a -tzip "BambuStudio_Windows_%ver%_portable.zip" "install-dir"
 
       - name: Upload artifacts Win zip
-        if: inputs.os == 'windows-latest'
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v6
         with:
-          name: BambuStudio_Windows_${{ env.ver }}_portable
-          path: ${{ github.workspace }}/BambuStudio_Windows_${{ env.ver }}_portable.zip
+          name: ${{ inputs.release-version && 'release-' || '' }}BambuStudio_Windows_${{ env.ver }}_portable
+          path: BambuStudio_Windows_${{ env.ver }}_portable.zip
+          if-no-files-found: error
+          overwrite: ${{ inputs.release-version != '' }}
 
 
   # Ubuntu
@@ -175,7 +163,7 @@ jobs:
         shell: bash
         run: |
           ./BuildLinux.sh -isfr
-          mv -n ./build/BambuStudio_ubu64.AppImage ./build/Bambu_Studio_${{inputs.os}}_${{ env.ver }}.AppImage
+          mv ./build/BambuStudio_ubu64.AppImage ./build/Bambu_Studio_${{ inputs.os }}_${{ env.ver }}.AppImage
 
       # - name: Build orca_custom_preset_tests
       #   if: github.ref == 'refs/heads/main' && inputs.os == 'ubuntu-22.04'
@@ -190,8 +178,10 @@ jobs:
         if: ${{ ! env.ACT && (inputs.os == 'ubuntu-22.04' || inputs.os == 'ubuntu-24.04') }}
         uses: actions/upload-artifact@v6
         with:
-          name: BambuStudio_${{inputs.os}}_${{ env.ver }}
-          path: './build/Bambu_Studio_${{inputs.os}}_${{ env.ver }}.AppImage'
+          name: ${{ inputs.release-version && 'release-' || '' }}BambuStudio_${{ inputs.os }}_${{ env.ver }}
+          path: build/Bambu_Studio_${{ inputs.os }}_${{ env.ver }}.AppImage
+          if-no-files-found: error
+          overwrite: ${{ inputs.release-version != '' }}
 
       # - name: Deploy Ubuntu release
       #   if: ${{ ! env.ACT && github.ref == 'refs/heads/main' && inputs.os == 'ubuntu-22.04' }}
