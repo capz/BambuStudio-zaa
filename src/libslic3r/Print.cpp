@@ -1207,6 +1207,15 @@ StringObjectException Print::validate(StringObjectException *warning, Polygons* 
         }
     }
 
+    if (m_config.print_sequence == PrintSequence::ByObject) {
+        // Sequential clearance currently includes model hulls only, not the
+        // tapered ribs. Check every object, including multiple instances of one object.
+        for (const PrintObject *object : m_objects)
+            if (object->config().enable_support && object->config().support_type == stFinsAuto && object->config().support_sway_braces)
+                return {L("Sway braces are not supported with the \"By object\" print sequence. Disable Sway braces or select \"By layer\"."),
+                        object, "support_sway_braces"};
+    }
+
     if (m_config.print_sequence == PrintSequence::ByObject && m_objects.size() > 1) {
         if (m_config.timelapse_type == TimelapseType::tlSmooth)
             return {L("Smooth mode of timelapse is not supported when \"by object\" sequence is enabled.")};

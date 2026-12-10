@@ -22,6 +22,8 @@ In Advanced mode, enable **Sway braces** under **Process → Support** while usi
 
 Sway braces start off. Studio skips candidate ribs that cannot get a clear seat and enough contacts. Inspect the toolpaths in **Preview** after slicing.
 
+Sway braces require the **By layer** print sequence. With **By object** selected, slicing asks you to disable Sway braces or switch to **By layer**, because sequential printhead clearance does not include the brace geometry.
+
 ## Credit
 
 The design is based on [Support Fins](https://github.com/gittrahan/support-fins) by **Matthew Trahan** ([gittrahan](https://github.com/gittrahan)), released under the [MIT License](https://github.com/gittrahan/support-fins/blob/a47cf47b5b0dc42a50ea3e42771c16636ca6b168/LICENSE). The Bambu Studio generator uses Trahan's [fin geometry specification](https://github.com/gittrahan/support-fins/blob/a47cf47b5b0dc42a50ea3e42771c16636ca6b168/docs/FIN-SPEC.md) as its reference for the foot, clearance and single-layer tines. The specification credits Slant3D for the underlying breakaway fin technique.

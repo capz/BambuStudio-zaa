@@ -873,14 +873,17 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_line("support_bottom_interface_spacing", !support_is_tree);
     toggle_line("support_interface_bottom_layers", !support_is_tree);
 
-    for (auto el : {"support_interface_spacing", "support_interface_filament", "support_interface_loop_pattern"})
+    for (auto el : {"support_interface_spacing", "support_interface_loop_pattern"})
         toggle_field(el, have_support_material && have_support_interface);
+    // Fins use interface material and speed for tines even without interface layers.
+    const bool have_interface_extrusions = have_support_material && (fins || have_support_interface);
+    toggle_field("support_interface_filament", have_interface_extrusions);
 
     //BBS
     bool have_skirt_height = have_skirt &&
                              (config->opt_int("skirt_height") > 1 || config->opt_enum<DraftShield>("draft_shield") != dsEnabled);
     toggle_line("support_speed", have_support_material || have_skirt_height);
-    toggle_line("support_interface_speed", have_support_material && have_support_interface);
+    toggle_line("support_interface_speed", have_interface_extrusions);
 
     // BBS
     //toggle_field("support_material_synchronize_layers", have_support_soluble);
