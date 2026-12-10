@@ -41,6 +41,16 @@ The focused target covers wave geometry and holes, both wall generators,
 exported speed/flow/fan/travel behavior, and normal/tree/organic supports with
 explicit enforcers. It can run independently of the older general test suites.
 
+## Native app examples
+
+The settings below were enabled, saved and reopened in the native application.
+The preview shows layer 41 at 8.2 mm of a circular shelf: waves grow outward
+from the supported central pillar before the outer shell walls print.
+
+![Wave overhang settings](images/wave-overhangs-settings.png)
+
+![First unsupported layer with wave paths](images/wave-overhangs-preview.png)
+
 ## Attribution
 
 Ported from [stmcculloch/PrusaSlicer-WaveOverhangs](https://github.com/stmcculloch/PrusaSlicer-WaveOverhangs)

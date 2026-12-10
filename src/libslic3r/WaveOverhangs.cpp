@@ -44,9 +44,26 @@ void append_wave_paths(ExtrusionPaths &paths, const Polylines &lines, const Flow
             paths.emplace_back(make_wave_path(line, flow, shell));
 }
 
+bool can_join_wave_fronts(const Polyline &previous, const Polyline &next, const Flow &flow, const Polygons &cover)
+{
+    if (previous.points.size() < 2 || next.points.size() < 2)
+        return false;
+
+    // Nearby endpoints may be separated by a hole or a concave corner. Check
+    // the deposited bead at the connector and both new joints, not only the
+    // distance between endpoints or the connector's center line.
+    Polyline joined;
+    joined.points = {previous.points[previous.points.size() - 2], previous.last_point()};
+    if (joined.last_point() != next.first_point())
+        joined.append(next.first_point());
+    joined.append(next.points[1]);
+    return diff(offset(joined, float(flow.scaled_width()) / 2.f), cover).empty();
+}
+
 #define EXTRA_PERIMETER_OFFSET_PARAMETERS ClipperLib::jtSquare, 0.
 
-Polylines reconnect_polylines(const Polylines &polylines, double limit_distance)
+Polylines reconnect_polylines(const Polylines &polylines, double limit_distance,
+                              const Flow &flow, const Polygons &cover)
 {
     if (polylines.empty())
         return polylines;
@@ -70,18 +87,28 @@ Polylines reconnect_polylines(const Polylines &polylines, double limit_distance)
                 continue;
 
             Polyline &next = next_it->second;
-            if ((base.last_point() - next.first_point()).cast<double>().squaredNorm() < limit_distance * limit_distance) {
+            if ((base.last_point() - next.first_point()).cast<double>().squaredNorm() < limit_distance * limit_distance &&
+                can_join_wave_fronts(base, next, flow, cover)) {
                 base.append(std::move(next));
                 connected.erase(next_it);
             } else if ((base.last_point() - next.last_point()).cast<double>().squaredNorm() < limit_distance * limit_distance) {
+                Polyline reversed_next = next;
+                reversed_next.reverse();
+                if (!can_join_wave_fronts(base, reversed_next, flow, cover))
+                    continue;
                 base.points.insert(base.points.end(), next.points.rbegin(), next.points.rend());
                 connected.erase(next_it);
-            } else if ((base.first_point() - next.last_point()).cast<double>().squaredNorm() < limit_distance * limit_distance) {
+            } else if ((base.first_point() - next.last_point()).cast<double>().squaredNorm() < limit_distance * limit_distance &&
+                       can_join_wave_fronts(next, base, flow, cover)) {
                 next.append(std::move(base));
                 base = std::move(next);
                 base.reverse();
                 connected.erase(next_it);
             } else if ((base.first_point() - next.first_point()).cast<double>().squaredNorm() < limit_distance * limit_distance) {
+                Polyline reversed_base = base;
+                reversed_base.reverse();
+                if (!can_join_wave_fronts(reversed_base, next, flow, cover))
+                    continue;
                 base.reverse();
                 base.append(std::move(next));
                 base.reverse();
@@ -356,11 +383,17 @@ void append_shell_perimeters(ExtrusionPaths &overhang_region,
     if (outer_perimeter_count <= 0)
         return;
 
-    Polygons shell_centerline = shrink(overhang_to_cover, std::max<coord_t>(1, perimeter_flow.scaled_width() / 2), jtRound, 0.);
+    // Simplifying the rounded inset can replace its arcs with chords toward a
+    // hole. Reserve that error before simplification so the deposited shell
+    // bead still respects the original boundary, including integer rounding.
+    const double simplification_tolerance = std::min(0.05 * perimeter_spacing, scaled_resolution);
+    const coord_t shell_clearance = std::max<coord_t>(1, perimeter_flow.scaled_width() / 2 +
+        coord_t(std::ceil(simplification_tolerance)) + coord_t(SCALED_EPSILON));
+    Polygons shell_centerline = shrink(overhang_to_cover, shell_clearance, jtRound, 0.);
     for (int i = 0; i < outer_perimeter_count && ! shell_centerline.empty(); ++i) {
         Polylines shell_loops = to_polylines(shell_centerline);
         for (Polyline &loop : shell_loops)
-            loop.simplify(std::min(0.05 * perimeter_spacing, scaled_resolution));
+            loop.simplify(simplification_tolerance);
         shell_loops.erase(
             std::remove_if(shell_loops.begin(), shell_loops.end(), [](const Polyline &loop) { return loop.points.size() < 2; }),
             shell_loops.end());
@@ -376,7 +409,8 @@ void append_wave_fronts(ExtrusionPaths &overhang_region,
                         const Polylines &fronts,
                         const Flow      &wave_flow,
                         coord_t          connector_limit,
-                        WaveOverhangPattern wave_pattern)
+                        WaveOverhangPattern wave_pattern,
+                        const Polygons &wave_cover)
 {
     if (fronts.empty())
         return;
@@ -412,6 +446,10 @@ void append_wave_fronts(ExtrusionPaths &overhang_region,
 
             if (d_flip < d_keep)
                 front.reverse();
+            if (!can_join_wave_fronts(current, front, wave_flow, wave_cover)) {
+                merged.emplace_back(std::move(front));
+                continue;
+            }
             if (current.last_point() == front.first_point())
                 current.append(front.points.begin() + 1, front.points.end());
             else
@@ -511,7 +549,8 @@ void append_wave_fronts(ExtrusionPaths &overhang_region,
 void append_zig_zag_front_levels(ExtrusionPaths               &overhang_region,
                                  const std::vector<Polylines> &front_levels,
                                  const Flow                   &wave_flow,
-                                 coord_t                       connector_limit)
+                                 coord_t                       connector_limit,
+                                 const Polygons               &wave_cover)
 {
     if (front_levels.empty())
         return;
@@ -541,6 +580,10 @@ void append_zig_zag_front_levels(ExtrusionPaths               &overhang_region,
 
         if (d_flip < d_keep)
             front.reverse();
+        if (!can_join_wave_fronts(current.polyline, front, wave_flow, wave_cover)) {
+            overhang_region.emplace_back(make_wave_path(front, wave_flow));
+            return;
+        }
         if (current.last_point() == front.first_point())
             current.polyline.append(front.points.begin() + 1, front.points.end());
         else
@@ -715,7 +758,7 @@ std::tuple<std::vector<ExtrusionPaths>, Polygons> generate(
                     fronts.erase(
                         std::remove_if(fronts.begin(), fronts.end(), [](const Polyline &front) { return front.points.size() < 2; }),
                         fronts.end());
-                    fronts = reconnect_polylines(fronts, wave_spacing);
+                    fronts = reconnect_polylines(fronts, wave_spacing, wave_flow, wave_cover_polygons);
 
                     if (! fronts.empty())
                         front_levels.emplace_back(std::move(fronts));
@@ -727,12 +770,12 @@ std::tuple<std::vector<ExtrusionPaths>, Polygons> generate(
                 if (! front_levels.empty()) {
                     ExtrusionPaths split_region_paths;
                     if (wave_pattern == WaveOverhangPattern::ZigZag) {
-                        append_zig_zag_front_levels(split_region_paths, front_levels, wave_flow, zig_zag_connector_limit);
+                        append_zig_zag_front_levels(split_region_paths, front_levels, wave_flow, zig_zag_connector_limit, wave_cover_polygons);
                     } else {
                         Polylines collected_fronts;
                         for (const Polylines &level : front_levels)
                             collected_fronts.insert(collected_fronts.end(), level.begin(), level.end());
-                        append_wave_fronts(split_region_paths, collected_fronts, wave_flow, zig_zag_connector_limit, wave_pattern);
+                        append_wave_fronts(split_region_paths, collected_fronts, wave_flow, zig_zag_connector_limit, wave_pattern, wave_cover_polygons);
                     }
                     if (! split_region_paths.empty()) {
                         append(overhang_region, split_region_paths);

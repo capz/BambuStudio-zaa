@@ -365,6 +365,23 @@ TEST_CASE("Exported waves honor speed flow cooling and ordinary travel restorati
     };
     const auto export_metrics = [arachne](double flow_ratio) {
         auto config = DynamicPrintConfig::full_print_config();
+        // Enum-vector clones from static config lack the schema's serialization
+        // map. Build schema-backed options while preserving their default values,
+        // as the app's config loader does before exporting the config block.
+        for (const auto &key : config.keys()) {
+            const auto *definition = print_config_def.get(key);
+            if (definition->type == coEnums) {
+                std::unique_ptr<ConfigOption> option(definition->create_default_option());
+                option->set(config.option(key));
+                config.set_key_value(key, option.release());
+            }
+        }
+        // Static print defaults omit dynamic filament overrides. The app supplies
+        // these through its filament preset before mapping filament variants.
+        for (const auto &key : Preset::filament_options()) {
+            INFO(key);
+            REQUIRE(config.option(key, true) != nullptr);
+        }
         config.set_deserialize_strict({
             {"wall_generator", arachne ? "arachne" : "classic"},
             {"wave_overhangs", "1"}, {"wave_overhang_print_speed", "7"},
@@ -401,7 +418,8 @@ TEST_CASE("Exported waves honor speed flow cooling and ordinary travel restorati
             boost::filesystem::path path;
             ~RemoveFile() { boost::system::error_code ec; boost::filesystem::remove(path, ec); }
         } cleanup{path};
-        print.export_gcode(path.string(), nullptr, nullptr);
+        GCodeProcessorResult result;
+        print.export_gcode(path.string(), &result, nullptr);
         std::ifstream stream(path.string());
         const std::string gcode((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
         REQUIRE_FALSE(gcode.empty());
@@ -450,5 +468,5 @@ TEST_CASE("Exported waves honor speed flow cooling and ordinary travel restorati
     CHECK(baseline.restored_fan);
     // Shell paths share speed/cooling, but only unsupported wave material gets extra flow.
     CHECK(increased.wave_extrusion > baseline.wave_extrusion * 1.02);
-    CHECK(increased.wave_extrusion < baseline.wave_extrusion * 1.301);
+    CHECK(increased.wave_extrusion < baseline.wave_extrusion * 1.29);
 }
