@@ -2323,8 +2323,10 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
     if (object.print()->canceled())
         return SupportGeneratorLayersPtr();
 
-    if (fin_regions)
+    if (fin_regions) {
         fin_regions->overhangs.resize(num_layers);
+        fin_regions->enforcers.resize(num_layers);
+    }
 
     for (size_t layer_id = layer_id_start; layer_id < num_layers; layer_id++) {
         const Layer& layer = *object.layers()[layer_id];
@@ -2344,6 +2346,7 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
             if (!annotations.blockers_layers.empty())
                 overhang_polygons = diff(overhang_polygons, annotations.blockers_layers[layer_id]);
             fin_regions->overhangs[layer_id] = std::move(overhang_polygons);
+            fin_regions->enforcers[layer_id] = std::move(enforcer_polygons);
             continue;
         }
 

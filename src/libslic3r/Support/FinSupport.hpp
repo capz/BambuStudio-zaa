@@ -10,6 +10,7 @@ class PrintObject;
 struct FinSupportRegions {
     std::vector<Polygons> overhangs;
     std::vector<Polygons> blockers;
+    std::vector<Polygons> enforcers;
 };
 
 // Install fin paths only after all meaningful overhangs have support.

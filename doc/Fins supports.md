@@ -4,7 +4,11 @@ Enable supports in **Process → Support** and select **fins(auto)** under **Typ
 
 Fins are placed automatically. Fin bodies use the object's **Support/raft base** filament. Tines use the configured **Support/raft interface** filament and fall back to the base filament when the interface is set to **Default**. The existing overhang threshold, painted enforcers and blockers guide placement. Inspect the result in **Preview** before printing.
 
-Fins need room to stand on the build plate and reach the overhang. A raft, obstructed footing, narrow opening or a nearby object can prevent placement. If Bambu Studio cannot cover all required overhangs for an object, it discards that object's fins and asks you to select another support type. Choose Normal or Tree and slice again.
+Fins need room to stand on the build plate and reach the overhang while maintaining **Top Z distance**. With **Remove small overhangs** enabled, an automatically detected lip can be skipped if a fin cannot fit and the model's previous extrusion layer already supports the lip.
+
+When **On build plate only** and **Remove small overhangs** are both enabled, Studio can extend a wall into open space beside a narrow contact. It finds reachable contacts using the clearance of the foot, wall and tip. Areas blocked by the model's projection and remnants smaller than one bead are omitted from this layout. Painted enforcers and layers set to force support still require coverage.
+
+A raft, obstructed footing, narrow opening or a nearby object can prevent placement. If Bambu Studio cannot cover all required overhangs for an object, it discards that object's fins and asks you to select another support type. Choose Normal or Tree and slice again.
 
 ## Sway braces
 

@@ -6,7 +6,9 @@
 #include "Print.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 namespace Slic3r {
@@ -344,6 +346,29 @@ bool sufficiently_covered(const ExPolygon &region, const Polygons &covered, doub
     return area(missed) <= 0.1 * region.area() && offset_ex(missed, -0.5 * bead_width).empty();
 }
 
+Polygons bead_supported_area(const Layer &layer, const Layer &below)
+{
+    if (layer.regions().empty() || below.regions().empty())
+        return {};
+
+    float width = std::numeric_limits<float>::max();
+    for (const Layer *current : {&layer, &below})
+        for (const LayerRegion *region : current->regions())
+            width = std::min(width, float(region->flow(frExternalPerimeter).scaled_width()));
+
+    // Use the automatic overhang detector's half-bead allowance. Only apply
+    // it to islands with at least a bead of solid overlap on the layer below.
+    const float half_width = 0.5f * width;
+    const Polygons beneath = offset(below.lslices, half_width);
+    Polygons supported;
+    for (const ExPolygon &island : layer.lslices) {
+        const ExPolygons overlap = intersection_ex(ExPolygons{island}, below.lslices);
+        if (!offset_ex(overlap, -half_width).empty())
+            polygons_append(supported, intersection(beneath, island));
+    }
+    return supported;
+}
+
 void append_wall(AcceptedLayer &accepted, WallLayer &&wall, const Flow &flow, const TineMaterial &tines, size_t layer)
 {
     polygons_append(accepted.footprint, std::move(wall.footprint));
@@ -596,6 +621,185 @@ void add_sway_braces(const PrintObject &object, const std::vector<Flow> &flows, 
     }
 }
 
+struct FinContactLayer {
+    size_t top;
+    double seat_margin;
+    ExPolygons regions;
+    Polygons keepout;
+};
+
+bool plan_fin_walls(const PrintObject &object, const FinSupportRegions &regions, const std::vector<Flow> &flows,
+    const ExPolygons &bed, double height_limit, const TineMaterial &tines, bool extend_walls,
+    std::vector<AcceptedLayer> &accepted)
+{
+    const auto layers = object.layers();
+    const auto &config = object.config();
+    accepted = std::vector<AcceptedLayer>(layers.size());
+    std::vector<Polygons> coverage_by_layer(layers.size());
+    const double z_gap = std::max(0., config.support_top_z_distance.value);
+    const size_t enforced_layers = size_t(std::max(0, config.enforce_support_layers.value));
+    const double sliver_area = scale_(0.015) * scale_(0.015);
+
+    const auto place_contact = [&](const ExPolygon &region, size_t top, double seat_margin, const Polygons &keepout) {
+        const double width = flows[top].scaled_width();
+        Polygons &covered = coverage_by_layer[top];
+        if (sufficiently_covered(region, covered, width))
+            return true;
+        const ExPolygons remaining = diff_ex(region, union_ex(covered));
+        const Lines edges = region.contour.lines();
+        const auto longest = std::max_element(edges.begin(), edges.end(), [](const Line &a, const Line &b) {
+            return a.length() < b.length();
+        });
+        if (longest == edges.end())
+            return false;
+        const Vec2d direction = (longest->b - longest->a).cast<double>();
+        const double heading = std::atan2(direction.y(), direction.x());
+        const std::array<double, 6> angles{heading, heading + PI * 0.5, 0., PI * 0.5, heading + PI * 0.25, heading - PI * 0.25};
+
+        for (int attempt = 0; attempt < (extend_walls ? int(2 * angles.size()) : 4); ++attempt) {
+            const double angle = angles[attempt / 2];
+            std::vector<FinWall> walls;
+            Polygons trial_coverage = covered;
+            ExPolygons rotated = remaining;
+            for (ExPolygon &patch : rotated)
+                patch.rotate(-angle);
+            const BoundingBox bounds = get_extents(rotated);
+            const double span = double(bounds.size().y());
+            const double pitch = scale_(fin_pitch);
+            // Try a row just beyond the foot clearance so its tines can
+            // reach the overhang's side. Fall back to the centered grid.
+            const double inset = std::min(0.5 * span, seat_margin + scale_(0.06));
+            const bool edge_rows = attempt % 2 == 0 && span > 2. * inset;
+            const int rows = edge_rows ? 1 + int(std::ceil((span - 2. * inset) / pitch)) :
+                                         std::max(1, int(std::ceil(span / pitch)));
+            for (int row = 0; row < rows; ++row) {
+                check_cancellation(object);
+                const double offset = edge_rows ? inset + row * (span - 2. * inset) / (rows - 1) :
+                                                  (row + 0.5) * span / rows;
+                const coord_t y = bounds.min.y() + coord_t(offset);
+                const coord_t extension = extend_walls ? coord_t(scale_(2. * fin_pitch)) : 1;
+                const Polyline scan(Point(bounds.min.x() - extension, y), Point(bounds.max.x() + extension, y));
+                Polylines segments = intersection_pl(scan, rotated);
+                // A short contact in a recess can use a longer wall on the
+                // open side. Keep its tip under the part of the contact it serves.
+                if (extend_walls && !segments.empty())
+                    segments = {scan};
+                for (Polyline &segment : segments) {
+                    segment.rotate(angle);
+                    for (const Polyline &clear : diff_pl(segment, keepout)) {
+                        if (clear.length() < std::max(scale_(1.2), 3. * width) ||
+                            (extend_walls && intersection_pl(clear, ExPolygons{region}).empty()))
+                            continue;
+                        FinWall wall = build_wall(object, Line(clear.front(), clear.back()), top, flows,
+                                                  bed, regions, accepted, walls, tines);
+                        if (!wall.layers.empty()) {
+                            polygons_append(trial_coverage, wall.coverage);
+                            walls.push_back(std::move(wall));
+                        }
+                    }
+                }
+            }
+            if (!sufficiently_covered(region, trial_coverage, width))
+                continue;
+
+            covered = union_(trial_coverage);
+            for (FinWall &wall : walls)
+                for (size_t z = 0; z < wall.layers.size(); ++z) {
+                    if (extend_walls && z < top)
+                        polygons_append(coverage_by_layer[z], wall.coverage);
+                    append_wall(accepted[z], std::move(wall.layers[z]), flows[z], tines, z);
+                }
+            return true;
+        }
+        return false;
+    };
+
+    size_t projected_layers = 0;
+    Polygons lower_keepout;
+    double seat_margin = 0.;
+    std::vector<FinContactLayer> delayed_contacts;
+    for (size_t i = 1; i < regions.overhangs.size(); ++i) {
+        check_cancellation(object);
+        if (regions.overhangs[i].empty())
+            continue;
+        const ExPolygons overhangs_on_layer = union_ex(regions.overhangs[i]);
+        std::optional<Polygons> supported_area;
+        const auto forced = [&](const ExPolygon &region) {
+            return i < enforced_layers || (i < regions.enforcers.size() && overlaps(to_polygons(region), regions.enforcers[i]));
+        };
+        const auto redundant_fin = [&](const ExPolygon &region) {
+            if (!config.support_remove_small_overhang.value || forced(region))
+                return false;
+            if (!supported_area)
+                supported_area = bead_supported_area(*layers[i], *layers[i - 1]);
+            return area(diff_ex(region, *supported_area)) < sliver_area;
+        };
+
+        const double contact_z = layers[i]->bottom_z();
+        const double top_limit = contact_z - z_gap;
+        size_t end = i;
+        while (end > 0 && layers[end - 1]->print_z > top_limit + EPSILON)
+            --end;
+        if (end == 0) {
+            if (std::all_of(overhangs_on_layer.begin(), overhangs_on_layer.end(), redundant_fin))
+                continue;
+            return false;
+        }
+        if (layers[end - 1]->print_z > height_limit ||
+            contact_z - layers[end - 1]->print_z > z_gap + layers[end]->height + EPSILON)
+            return false;
+        const size_t top = end - 1;
+
+        // The narrow opening layout uses the clearance of the two rails at
+        // body height and adds the single tip separately for each contact.
+        const size_t projection_end = extend_walls ? top : end;
+        for (; projected_layers < projection_end; ++projected_layers) {
+            const size_t z = projected_layers;
+            const bool foot = z == 0 || layers[z]->print_z <= foot_height + EPSILON;
+            const double lateral = scale_((!extend_walls || foot ? 1. : 0.5) * flows[z].spacing());
+            const double wall_radius = flows[z].scaled_width() * 0.5 + lateral +
+                layer_clearance(config, z == 0) + scale_(0.02);
+            seat_margin = std::max(seat_margin, wall_radius);
+            polygons_append(lower_keepout, offset(layers[z]->lslices, wall_radius));
+            lower_keepout = union_(lower_keepout);
+        }
+
+        if (!extend_walls) {
+            for (const ExPolygon &region : overhangs_on_layer)
+                if (!place_contact(region, top, seat_margin, lower_keepout) && !redundant_fin(region))
+                    return false;
+            continue;
+        }
+
+        const double width = flows[top].scaled_width();
+        const double tip_margin = 0.5 * width + layer_clearance(config, top == 0) + scale_(0.02) +
+            (top == 0 ? scale_(flows[top].spacing()) : 0.);
+        FinContactLayer targets{top, seat_margin, {}, lower_keepout};
+        polygons_append(targets.keepout, offset(layers[top]->lslices, tip_margin));
+        targets.keepout = union_(targets.keepout);
+        for (const ExPolygon &region : overhangs_on_layer) {
+            if (forced(region)) {
+                targets.regions.push_back(region);
+            } else if (!redundant_fin(region)) {
+                // Build-plate-only supports can reach the exposed portion of
+                // this contact. Drop sub-bead remnants with small-overhang removal.
+                for (ExPolygon &patch : diff_ex(region, targets.keepout))
+                    if (patch.area() >= width * width && !offset_ex(ExPolygons{patch}, -0.1 * width).empty())
+                        targets.regions.emplace_back(std::move(patch));
+            }
+        }
+        if (!targets.regions.empty())
+            delayed_contacts.emplace_back(std::move(targets));
+    }
+
+    // Seat the tallest walls first so nearby lower contacts can reuse them.
+    for (auto iter = delayed_contacts.rbegin(); iter != delayed_contacts.rend(); ++iter)
+        for (const ExPolygon &region : iter->regions)
+            if (!place_contact(region, iter->top, iter->seat_margin, iter->keepout))
+                return false;
+    return !extend_walls || !delayed_contacts.empty();
+}
+
 } // namespace
 
 bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &regions)
@@ -633,102 +837,11 @@ bool generate_fin_support_walls(PrintObject &object, const FinSupportRegions &re
         for (const Layer *layer : layers)
             tines.interface_flows.push_back(fin_layer_flow(object, *layer, false, interface_extruder, frSupportMaterialInterface));
     }
-    std::vector<AcceptedLayer> accepted(layers.size());
-    std::vector<Polygons> coverage_by_layer(layers.size());
-    size_t projected_layers = 0;
-    Polygons lower_keepout;
-    double seat_margin = 0.;
-    const double z_gap = std::max(0., config.support_top_z_distance.value);
-
-    for (size_t i = 1; i < regions.overhangs.size(); ++i) {
-        check_cancellation(object);
-        if (regions.overhangs[i].empty())
-            continue;
-        const double contact_z = layers[i]->bottom_z();
-        const double top_limit = contact_z - z_gap;
-        size_t end = i;
-        while (end > 0 && layers[end - 1]->print_z > top_limit + EPSILON)
-            --end;
-        if (end == 0 || layers[end - 1]->print_z > height_limit ||
-            contact_z - layers[end - 1]->print_z > z_gap + layers[end]->height + EPSILON)
-            return false;
-        const size_t top = end - 1;
-
-        for (; projected_layers < end; ++projected_layers) {
-            const size_t z = projected_layers;
-            const double wall_radius = flows[z].scaled_width() * 0.5 + scale_(flows[z].spacing()) +
-                layer_clearance(object.config(), z == 0) + scale_(0.02);
-            seat_margin = std::max(seat_margin, wall_radius);
-            polygons_append(lower_keepout, offset(layers[z]->lslices, wall_radius));
-            lower_keepout = union_(lower_keepout);
-        }
-
-        for (const ExPolygon &region : union_ex(regions.overhangs[i])) {
-            const double width = flows[top].scaled_width();
-            Polygons &covered = coverage_by_layer[top];
-            if (sufficiently_covered(region, covered, width))
-                continue;
-            const ExPolygons remaining = diff_ex(region, union_ex(covered));
-            const Lines edges = region.contour.lines();
-            const auto longest = std::max_element(edges.begin(), edges.end(), [](const Line &a, const Line &b) {
-                return a.length() < b.length();
-            });
-            if (longest == edges.end())
-                return false;
-            const Vec2d direction = (longest->b - longest->a).cast<double>();
-            const double heading = std::atan2(direction.y(), direction.x());
-
-            std::vector<FinWall> walls;
-            Polygons trial_coverage;
-            bool fits = false;
-            for (int attempt = 0; attempt < 4; ++attempt) {
-                const double angle = attempt < 2 ? heading : heading + PI * 0.5;
-                walls.clear();
-                trial_coverage = covered;
-                ExPolygons rotated = remaining;
-                for (ExPolygon &patch : rotated)
-                    patch.rotate(-angle);
-                const BoundingBox bounds = get_extents(rotated);
-                const double span = double(bounds.size().y());
-                const double pitch = scale_(fin_pitch);
-                // Try a row just beyond the foot clearance so its tines can
-                // reach the overhang's side. Fall back to the centered grid.
-                const double inset = std::min(0.5 * span, seat_margin + scale_(0.06));
-                const bool edge_rows = attempt % 2 == 0 && span > 2. * inset;
-                const int rows = edge_rows ? 1 + int(std::ceil((span - 2. * inset) / pitch)) :
-                                             std::max(1, int(std::ceil(span / pitch)));
-                for (int row = 0; row < rows; ++row) {
-                    check_cancellation(object);
-                    const double offset = edge_rows ? inset + row * (span - 2. * inset) / (rows - 1) :
-                                                      (row + 0.5) * span / rows;
-                    const coord_t y = bounds.min.y() + coord_t(offset);
-                    const Polyline scan(Point(bounds.min.x() - 1, y), Point(bounds.max.x() + 1, y));
-                    for (Polyline segment : intersection_pl(scan, rotated)) {
-                        segment.rotate(angle);
-                        for (const Polyline &clear : diff_pl(segment, lower_keepout)) {
-                            if (clear.length() < std::max(scale_(1.2), 3. * width))
-                                continue;
-                            FinWall wall = build_wall(object, Line(clear.front(), clear.back()), top, flows,
-                                                      bed, regions, accepted, walls, tines);
-                            if (wall.layers.empty())
-                                continue;
-                            polygons_append(trial_coverage, wall.coverage);
-                            walls.push_back(std::move(wall));
-                        }
-                    }
-                }
-                if ((fits = sufficiently_covered(region, trial_coverage, width)))
-                    break;
-            }
-            if (!fits)
-                return false;
-
-            covered = union_(trial_coverage);
-            for (FinWall &wall : walls)
-                for (size_t z = 0; z < wall.layers.size(); ++z)
-                    append_wall(accepted[z], std::move(wall.layers[z]), flows[z], tines, z);
-        }
-    }
+    std::vector<AcceptedLayer> accepted;
+    if (!plan_fin_walls(object, regions, flows, bed, height_limit, tines, false, accepted) &&
+        (!config.support_on_build_plate_only.value || !config.support_remove_small_overhang.value ||
+         !plan_fin_walls(object, regions, flows, bed, height_limit, tines, true, accepted)))
+        return false;
 
     if (sway_braces) {
         if (tines.uses_interface())
