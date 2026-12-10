@@ -8,6 +8,7 @@
 #include "Arachne/WallToolPaths.hpp"
 #include "Line.hpp"
 #include "Layer.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cassert>
 #include <random>
@@ -15,6 +16,7 @@
 #include <unordered_set>
 #include "OverhangDetector.hpp"
 #include "FuzzySkin.hpp"
+#include "WaveOverhangs.hpp"
 
 static const double narrow_loop_length_threshold = 10;
 //BBS: when the width of expolygon is smaller than
@@ -445,6 +447,7 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
         }
 
         for (ExtrusionPath& path : paths) {
+            path.perimeter_index = loop.depth;
             path.set_customize_flag(flag);
         }
 
@@ -767,6 +770,9 @@ static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& p
             extrusion_paths_append(paths, *extrusion, role, is_external ? perimeter_generator.ext_perimeter_flow : perimeter_generator.perimeter_flow);
         }
 
+        for (ExtrusionPath &path : paths)
+            path.perimeter_index = int(extrusion->inset_idx);
+
         bool apply_hole_compensation = extrusion->shouldApplyHoleCompensation();
 
         // Append paths to collection.
@@ -844,6 +850,213 @@ static Polygons to_polygons_with_flag(const ExPolygon& src, const bool contour_f
 }
 
 
+namespace {
+
+bool wave_replaces_path(const ExtrusionPath &path, int kept_perimeters, const ExPolygons &filled)
+{
+    return path.perimeter_index >= kept_perimeters &&
+           !intersection_pl(Polylines{path.polyline}, filled).empty();
+}
+
+// Keep untouched loops intact (including their seam information). Only inner
+// walls actually reached by the waves are split into the remaining paths.
+void subtract_wave_area(ExtrusionEntity *entity, const ExPolygons &filled,
+                        int kept_perimeters, bool all_paths, ExtrusionEntitiesPtr &out)
+{
+    if (auto *collection = dynamic_cast<ExtrusionEntityCollection *>(entity)) {
+        ExtrusionEntitiesPtr original;
+        original.swap(collection->entities);
+        for (ExtrusionEntity *child : original)
+            subtract_wave_area(child, filled, kept_perimeters, all_paths, collection->entities);
+        if (collection->empty())
+            delete collection;
+        else
+            out.push_back(collection);
+        return;
+    }
+
+    auto clip_path = [&](const ExtrusionPath &path) {
+        if (!all_paths && !wave_replaces_path(path, kept_perimeters, filled)) {
+            out.push_back(path.clone());
+            return;
+        }
+        ExtrusionEntityCollection remaining;
+        path.subtract_expolygons(filled, &remaining);
+        append(out, std::move(remaining.entities));
+        remaining.entities.clear();
+    };
+
+    if (auto *loop = dynamic_cast<ExtrusionLoop *>(entity)) {
+        if (!all_paths && std::none_of(loop->paths.begin(), loop->paths.end(), [&](const ExtrusionPath &path) {
+                return wave_replaces_path(path, kept_perimeters, filled);
+            })) {
+            out.push_back(entity);
+            return;
+        }
+        for (const ExtrusionPath &path : loop->paths)
+            clip_path(path);
+    } else if (auto *multi = dynamic_cast<ExtrusionMultiPath *>(entity)) {
+        if (!all_paths && std::none_of(multi->paths.begin(), multi->paths.end(), [&](const ExtrusionPath &path) {
+                return wave_replaces_path(path, kept_perimeters, filled);
+            })) {
+            out.push_back(entity);
+            return;
+        }
+        for (const ExtrusionPath &path : multi->paths)
+            clip_path(path);
+    } else if (auto *path = dynamic_cast<ExtrusionPath *>(entity)) {
+        clip_path(*path);
+    } else {
+        out.push_back(entity);
+        return;
+    }
+    delete entity;
+}
+
+void find_wave_perimeter_count(const ExtrusionEntity &entity, int &count)
+{
+    if (const auto *collection = dynamic_cast<const ExtrusionEntityCollection *>(&entity)) {
+        for (const ExtrusionEntity *child : collection->entities)
+            find_wave_perimeter_count(*child, count);
+    } else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(&entity)) {
+        for (const ExtrusionPath &path : loop->paths)
+            count = std::max(count, path.perimeter_index + 1);
+    } else if (const auto *multi = dynamic_cast<const ExtrusionMultiPath *>(&entity)) {
+        for (const ExtrusionPath &path : multi->paths)
+            count = std::max(count, path.perimeter_index + 1);
+    } else if (const auto *path = dynamic_cast<const ExtrusionPath *>(&entity)) {
+        count = std::max(count, path->perimeter_index + 1);
+    }
+}
+
+void mark_wave_shells(ExtrusionEntity &entity, const Polygons &completed_area, int kept_perimeters)
+{
+    auto mark = [&](ExtrusionPath &path) {
+        if (path.perimeter_index >= 0 && path.perimeter_index < kept_perimeters &&
+            !intersection_pl(Polylines{path.polyline}, completed_area).empty()) {
+            path.is_wave_overhang = true;
+            path.is_wave_overhang_shell = true;
+        }
+    };
+    if (auto *collection = dynamic_cast<ExtrusionEntityCollection *>(&entity)) {
+        for (ExtrusionEntity *child : collection->entities)
+            mark_wave_shells(*child, completed_area, kept_perimeters);
+    } else if (auto *loop = dynamic_cast<ExtrusionLoop *>(&entity)) {
+        for (ExtrusionPath &path : loop->paths)
+            mark(path);
+    } else if (auto *multi = dynamic_cast<ExtrusionMultiPath *>(&entity)) {
+        for (ExtrusionPath &path : multi->paths)
+            mark(path);
+    } else if (auto *path = dynamic_cast<ExtrusionPath *>(&entity)) {
+        mark(*path);
+    }
+}
+
+} // namespace
+
+void PerimeterGenerator::apply_wave_overhangs(const Surface &surface, int perimeter_count, size_t loops_begin,
+                                             size_t gaps_begin, size_t fills_begin, size_t no_overlap_begin)
+{
+    if (!config->wave_overhangs || lower_slices == nullptr || m_spiral_vase ||
+        layer_id <= object_config->raft_layers || perimeter_count <= 0 || loops_begin == loops->entities.size())
+        return;
+
+    int actual_perimeters = 0;
+    for (size_t i = loops_begin; i < loops->entities.size(); ++i)
+        find_wave_perimeter_count(*loops->entities[i], actual_perimeters);
+    if (actual_perimeters == 0)
+        return;
+    perimeter_count = std::min(perimeter_count, actual_perimeters);
+    const int kept_perimeters = std::clamp(config->wave_overhang_outer_perimeters.value, 1, perimeter_count);
+
+    ExPolygons infill_area;
+    for (size_t i = fills_begin; i < fill_surfaces->surfaces.size(); ++i)
+        infill_area.push_back(fill_surfaces->surfaces[i].expolygon);
+    if (infill_area.empty())
+        return;
+
+    // Reclaim the inner shells only in the unsupported area. Starting from the
+    // existing infill boundary keeps both wall engines' width and overlap rules.
+    if (perimeter_count > kept_perimeters)
+        infill_area = intersection_ex(offset_ex(infill_area, float((perimeter_count - kept_perimeters) * perimeter_flow.scaled_spacing())),
+                                      ExPolygons{surface.expolygon});
+
+    // BambuStudio normally models bridge walls as round strands. Wave material
+    // uses the actual layer height and an independently configurable line width.
+    const Flow wave_base(perimeter_flow.width(), float(layer_height), perimeter_flow.nozzle_diameter());
+    auto [regions, filled_area] = WaveOverhangs::generate(
+        std::move(infill_area), to_polygons(*lower_slices), perimeter_count, 0,
+        config->wave_overhang_perimeter_overlap.value, config->wave_overhang_minimum_width.value,
+        config->wave_overhang_pattern.value, config->wave_overhang_line_spacing.value,
+        config->wave_overhang_line_width.value, wave_base, m_scaled_resolution,
+        config->wave_overhangs_instead_of_bridges.value);
+    if (regions.empty() || filled_area.empty())
+        return;
+
+    const ExPolygons filled = union_ex(filled_area);
+    const coord_t shell_width = coord_t(0.5 * ext_perimeter_flow.scaled_width() + ext_perimeter_flow.scaled_spacing()) +
+                                (kept_perimeters - 1) * perimeter_flow.scaled_spacing();
+    const coord_t margin = std::max<coord_t>(1, ext_perimeter_flow.scaled_spacing() / 2);
+    const Polygons completed_area = to_polygons(intersection_ex(
+        offset_ex(filled_area, float(shell_width + margin), jtRound, 0.), ExPolygons{surface.expolygon}));
+    ExtrusionEntityCollection waves;
+    waves.no_sort = true;
+    waves.loop_node_range = {0, 0};
+    for (ExtrusionPaths &paths : regions)
+        waves.append(std::move(paths));
+
+    // Each surface normally has one wall collection. Keep its outer wall node
+    // indices valid when inner walls turn into several clipped paths.
+    bool inserted_waves = false;
+    for (size_t i = loops_begin; i < loops->entities.size(); ++i) {
+        auto *collection = dynamic_cast<ExtrusionEntityCollection *>(loops->entities[i]);
+        if (collection == nullptr)
+            continue;
+        ExtrusionEntitiesPtr original;
+        original.swap(collection->entities);
+        if (!inserted_waves) {
+            collection->append(std::move(waves));
+            inserted_waves = true;
+        }
+        const auto node_range = collection->loop_node_range;
+        std::vector<int> old_node_indices;
+        if (print_config->z_direction_outwall_speed_continuous && loop_nodes != nullptr)
+            for (int n = node_range.first; n < node_range.second; ++n)
+                old_node_indices.push_back((*loop_nodes)[n].loop_id);
+        for (size_t old_index = 0; old_index < original.size(); ++old_index) {
+            if (print_config->z_direction_outwall_speed_continuous && loop_nodes != nullptr)
+                for (int n = node_range.first; n < node_range.second; ++n)
+                    if (old_node_indices[n - node_range.first] == int(old_index))
+                        (*loop_nodes)[n].loop_id = int(collection->entities.size());
+            mark_wave_shells(*original[old_index], completed_area, kept_perimeters);
+            subtract_wave_area(original[old_index], filled, kept_perimeters, false, collection->entities);
+        }
+        collection->no_sort = true;
+    }
+    if (!inserted_waves)
+        loops->append(std::move(waves));
+
+    ExtrusionEntitiesPtr remaining_gaps;
+    for (size_t i = gaps_begin; i < gap_fill->entities.size(); ++i)
+        subtract_wave_area(gap_fill->entities[i], filled, kept_perimeters, true, remaining_gaps);
+    gap_fill->entities.resize(gaps_begin);
+    gap_fill->append(std::move(remaining_gaps));
+
+    Surfaces remaining_fills;
+    for (size_t i = fills_begin; i < fill_surfaces->surfaces.size(); ++i) {
+        const Surface &fill = fill_surfaces->surfaces[i];
+        surfaces_append(remaining_fills, diff_ex(ExPolygons{fill.expolygon}, filled_area), fill);
+    }
+    fill_surfaces->surfaces.resize(fills_begin);
+    fill_surfaces->append(std::move(remaining_fills));
+    ExPolygons no_overlap(fill_no_overlap->begin() + no_overlap_begin, fill_no_overlap->end());
+    fill_no_overlap->resize(no_overlap_begin);
+    append(*fill_no_overlap, diff_ex(no_overlap, filled_area));
+
+    if (wave_overhang_filled_area != nullptr)
+        append(*wave_overhang_filled_area, completed_area);
+}
+
 void PerimeterGenerator::process_classic()
 {
     // other perimeters
@@ -914,6 +1127,10 @@ void PerimeterGenerator::process_classic()
     std::vector<size_t> surface_order = chain_expolygons(surface_exp);
     for (size_t order_idx = 0; order_idx < surface_order.size(); order_idx++) {
         const Surface &surface = this->slices->surfaces[surface_order[order_idx]];
+        const size_t wave_loops_begin = loops->entities.size();
+        const size_t wave_gaps_begin = gap_fill->entities.size();
+        const size_t wave_fills_begin = fill_surfaces->surfaces.size();
+        const size_t wave_no_overlap_begin = fill_no_overlap->size();
         // detect how many perimeters must be generated for this island
         int        loop_number = this->config->wall_loops + surface.extra_perimeters - 1;  // 0-indexed loops
         //BBS: set the topmost and bottom most layer to be one wall
@@ -1424,6 +1641,8 @@ void PerimeterGenerator::process_classic()
             this->fill_no_overlap->insert(this->fill_no_overlap->end(), polyWithoutOverlap.begin(), polyWithoutOverlap.end());
         }
 
+        apply_wave_overhangs(surface, loop_number + 1, wave_loops_begin, wave_gaps_begin,
+                            wave_fills_begin, wave_no_overlap_begin);
     } // for each island
 }
 
@@ -1498,6 +1717,10 @@ void PerimeterGenerator::process_arachne()
 
 	bool apply_precise_outer_wall = config->precise_outer_wall && config->wall_sequence == WallSequence::InnerOuter;
     for (const Surface& surface : this->slices->surfaces) {
+        const size_t wave_loops_begin = loops->entities.size();
+        const size_t wave_gaps_begin = gap_fill->entities.size();
+        const size_t wave_fills_begin = fill_surfaces->surfaces.size();
+        const size_t wave_no_overlap_begin = fill_no_overlap->size();
         // detect how many perimeters must be generated for this island
         int loop_number = this->config->wall_loops + surface.extra_perimeters - 1; // 0-indexed loops
 
@@ -1793,7 +2016,8 @@ void PerimeterGenerator::process_arachne()
         const auto    min_perimeter_infill_spacing = coord_t(solid_infill_spacing * (1. - INSET_OVERLAP_TOLERANCE));
         // append infill areas to fill_surfaces
         add_infill_contour_for_arachne(infill_contour, loop_number, ext_perimeter_spacing, perimeter_spacing, min_perimeter_infill_spacing, spacing, false);
-
+        apply_wave_overhangs(surface, loop_number + 1, wave_loops_begin, wave_gaps_begin,
+                            wave_fills_begin, wave_no_overlap_begin);
     }
 }
 

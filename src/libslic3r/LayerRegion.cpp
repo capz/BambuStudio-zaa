@@ -132,6 +132,7 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const Perimet
 {
     this->perimeters.clear();
     this->thin_fills.clear();
+    this->m_wave_overhang_filled_area.clear();
 
     const PrintConfig &      print_config  = this->layer()->object()->print()->config();
     const PrintRegionConfig &region_config = this->region().config();
@@ -171,6 +172,7 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const Perimet
     g.overhang_flow         = this->bridging_flow(frPerimeter, object_config.thick_bridges);
     g.solid_infill_flow     = this->flow(frSolidInfill);
     g.perimeter_regions     = &perimeter_regions;
+    g.wave_overhang_filled_area = &this->m_wave_overhang_filled_area;
 
     if (this->layer()->object()->config().wall_generator.value == PerimeterGeneratorType::Arachne && !spiral_mode)
         g.process_arachne();

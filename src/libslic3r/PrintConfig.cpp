@@ -205,6 +205,13 @@ static t_config_enum_values s_keys_map_InfillPattern {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(InfillPattern)
 
+static t_config_enum_values s_keys_map_WaveOverhangPattern {
+    { "monotonic", int(WaveOverhangPattern::Monotonic) },
+    { "zigzag",    int(WaveOverhangPattern::ZigZag) },
+    { "smart",     int(WaveOverhangPattern::Smart) }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(WaveOverhangPattern)
+
 static t_config_enum_values s_keys_map_IroningType {
     { "no ironing",     int(IroningType::NoIroning) },
     { "top",            int(IroningType::TopSurfaces) },
@@ -1164,6 +1171,111 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("wave_overhangs", coBool);
+    def->label = L("Enable wave overhangs");
+    def->category = L("Quality");
+    def->tooltip = L("Experimental: fill unsupported overhangs with ordered wave paths before printing the retained shell walls. Large spans may warp; verify settings with a test print.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("wave_overhangs_instead_of_bridges", coBool);
+    def->label = L("Replace bridges with waves");
+    def->category = L("Quality");
+    def->tooltip = L("When enabled, wave overhangs take priority over normal bridge generation for overhanging bottom surfaces. When disabled, BambuStudio may still keep ordinary bridges in simple bridge-friendly regions instead of generating wave paths.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("wave_overhang_outer_perimeters", coInt);
+    def->label = L("Shell walls");
+    def->category = L("Quality");
+    def->tooltip = L("Number of shell walls to retain over wave regions. Limited to the local wall count.");
+    def->min = 1;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
+
+    def = this->add("wave_overhang_perimeter_overlap", coFloat);
+    def->label = L("Supported overlap");
+    def->category = L("Quality");
+    def->tooltip = L("Extends the wave propagation boundary toward nearby perimeter lines so the last wave sits closer to the kept perimeter. This reduces the gap between wave lines and perimeter shells.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.1));
+
+    def = this->add("wave_overhang_minimum_width", coFloat);
+    def->label = L("Minimum area width");
+    def->category = L("Quality");
+    def->tooltip = L("If a narrow neck in the wave region is smaller than this width, BambuStudio inserts a thin split there before propagation. Larger values split more aggressively.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.7));
+
+    def = this->add("wave_overhang_pattern", coEnum);
+    def->label = L("Pattern");
+    def->category = L("Quality");
+    def->tooltip = L("Controls whether wave-overhang tracks are printed one direction at a time, connected into a back-and-forth meander, or started from the better-supported end of each new wave line.");
+    def->enum_keys_map = &ConfigOptionEnum<WaveOverhangPattern>::get_enum_values();
+    def->enum_values = { "monotonic", "zigzag", "smart" };
+    def->enum_labels = { L("Monotonic"), L("Zigzag"), L("Smart") };
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<WaveOverhangPattern>(WaveOverhangPattern::Smart));
+
+    def = this->add("wave_overhang_line_spacing", coFloat);
+    def->label = L("Wave spacing");
+    def->category = L("Quality");
+    def->tooltip = L("Centerline spacing between adjacent wave-overhang lines. Smaller than the line width creates overlap. Set to 0 to use the default overhang spacing.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.35));
+
+    def = this->add("wave_overhang_line_width", coFloat);
+    def->label = L("Wave line width");
+    def->category = L("Quality");
+    def->tooltip = L("Extrusion width used for wave-overhang paths. Larger than the line spacing creates intentional overlap between adjacent waves. Set to 0 to use the default overhang extrusion width.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.4));
+
+    def = this->add("wave_overhang_flow_ratio", coFloat);
+    def->label = L("Flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Flow ratio applied only to the unsupported wave-overhang material lines. This can help compensate for the non-standard teardrop-like bead shape these lines form in real prints, improving overlap and bonding without changing the desired wave line width or any wave-generation geometry.");
+    def->min = 0;
+    def->max = 2;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1));
+
+    def = this->add("wave_overhang_print_speed", coFloat);
+    def->label = L("Print speed");
+    def->category = L("Quality");
+    def->tooltip = L("Print speed used for wave-overhang extrusion paths.");
+    def->sidetext = L("mm/s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(2));
+
+    def = this->add("wave_overhang_travel_speed", coFloat);
+    def->label = L("Travel speed");
+    def->category = L("Quality");
+    def->tooltip = L("Travel speed used for moves between wave-overhang lines.");
+    def->sidetext = L("mm/s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(40));
+
+    def = this->add("wave_overhang_fan_speed", coInt);
+    def->label = L("Fan speed");
+    def->category = L("Quality");
+    def->tooltip = L("Fan speed enforced while printing wave-overhang paths.");
+    def->sidetext = L("%");
+    def->min = 0;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(100));
 
     def = this->add("bridge_flow", coFloat);
     def->label = L("Bridge flow");
@@ -4778,6 +4890,13 @@ void PrintConfigDef::init_fff_params()
     def->tooltip  = L("Only create support for critical regions including sharp tail, cantilever, etc.");
     def->mode     = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("support_remaining_areas_after_wave_overhangs", coBool);
+    def->label = L("Skip support under waves");
+    def->category = L("Quality");
+    def->tooltip = L("When wave overhangs are enabled, generate supports only for overhang areas that were not filled by propagated wave toolpaths. Explicit support enforcers still apply normally.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
 
     def = this->add("support_remove_small_overhang", coBool);
     def->label = L("Remove small overhangs");
@@ -8639,6 +8758,16 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
     if (cfg.bridge_flow <= 0) {
         error_message.emplace("bridge_flow", L("invalid value ") + std::to_string(cfg.bridge_flow));
     }
+
+    // Wave geometry accepts zero spacing/width to select the overhang-flow defaults.
+    if (cfg.wave_overhang_flow_ratio <= 0)
+        error_message.emplace("wave_overhang_flow_ratio", L("Flow ratio must be greater than zero."));
+    if (cfg.wave_overhang_print_speed <= 0)
+        error_message.emplace("wave_overhang_print_speed", L("Print speed must be greater than zero."));
+    if (cfg.wave_overhang_travel_speed <= 0)
+        error_message.emplace("wave_overhang_travel_speed", L("Travel speed must be greater than zero."));
+    if (!print_config_def.get("wave_overhang_pattern")->has_enum_value(cfg.wave_overhang_pattern.serialize()))
+        error_message.emplace("wave_overhang_pattern", L("Invalid wave pattern."));
 
     // extruder clearance
     if (cfg.extruder_clearance_max_radius <= 0) {

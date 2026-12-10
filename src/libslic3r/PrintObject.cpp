@@ -1168,6 +1168,7 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "support_angle"
             || opt_key == "support_on_build_plate_only"
             || opt_key == "support_critical_regions_only"
+            || opt_key == "support_remaining_areas_after_wave_overhangs"
             || opt_key == "support_remove_small_overhang"
             || opt_key == "support_sway_braces"
             || opt_key == "support_sway_brace_grip_from"
@@ -1308,6 +1309,16 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "precise_outer_wall") {
             steps.emplace_back(posPerimeters);
             steps.emplace_back(posSupportMaterial);
+        } else if (opt_key == "wave_overhangs"
+            || opt_key == "wave_overhangs_instead_of_bridges"
+            || opt_key == "wave_overhang_outer_perimeters"
+            || opt_key == "wave_overhang_perimeter_overlap"
+            || opt_key == "wave_overhang_minimum_width"
+            || opt_key == "wave_overhang_pattern"
+            || opt_key == "wave_overhang_line_spacing"
+            || opt_key == "wave_overhang_line_width") {
+            steps.emplace_back(posPerimeters);
+            steps.emplace_back(posSupportMaterial);
         } else if (opt_key == "bridge_flow") {
             if (m_config.support_top_z_distance > 0.) {
             	// Only invalidate due to bridging if bridging is enabled.
@@ -1346,6 +1357,10 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "overhang_4_4_speed"
             || opt_key == "overhang_totally_speed"
             || opt_key == "bridge_speed"
+            || opt_key == "wave_overhang_flow_ratio"
+            || opt_key == "wave_overhang_print_speed"
+            || opt_key == "wave_overhang_travel_speed"
+            || opt_key == "wave_overhang_fan_speed"
             || opt_key == "outer_wall_speed"
             || opt_key == "small_perimeter_speed"
             || opt_key == "small_perimeter_threshold"
@@ -3167,6 +3182,23 @@ void PrintObject::generate_support_preview()
     boost::posix_time::ptime ts2 = boost::posix_time::microsec_clock::local_time();
     profiler.duration1 = (ts2 - ts1).total_milliseconds();
 
+    // Support painting previews must use the same successful-wave coverage as a
+    // full slice. Keep the existing slice-only preview path for ordinary profiles.
+    bool has_wave_material = false;
+    for (const PrintRegion &region : this->all_regions()) {
+        if (region.config().wave_overhangs.value && region.config().wall_loops.value > 0) {
+            has_wave_material = true;
+            this->make_perimeters();
+            break;
+        }
+    }
+    if (!has_wave_material) {
+        // Turning waves off invalidates walls without necessarily rebuilding the
+        // slices used by support painting. Discard coverage from that old setting.
+        for (Layer *layer : m_layers)
+            for (LayerRegion *region : layer->regions())
+                region->set_wave_overhang_filled_area({});
+    }
     this->generate_support_material();
     boost::posix_time::ptime ts3 = boost::posix_time::microsec_clock::local_time();
     profiler.duration2 = (ts3 - ts2).total_milliseconds();

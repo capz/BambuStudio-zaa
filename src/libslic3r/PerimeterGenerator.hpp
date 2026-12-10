@@ -51,6 +51,8 @@ public:
     SurfaceCollection           *fill_surfaces;
     //BBS
     ExPolygons                  *fill_no_overlap;
+    // Successfully propagated wave regions, including their retained wall shells.
+    Polygons                    *wave_overhang_filled_area = nullptr;
 
     //BBS
     Flow                        smaller_ext_perimeter_flow;
@@ -110,6 +112,8 @@ public:
     Polygons    lower_slices_polygons() const { return m_lower_slices_polygons; }
 
 private:
+    void apply_wave_overhangs(const Surface &surface, int perimeter_count, size_t loops_begin,
+                             size_t gaps_begin, size_t fills_begin, size_t no_overlap_begin);
     std::vector<Polygons>     generate_lower_polygons_series(float width);
     std::pair<double, double> dist_boundary(double width);
 

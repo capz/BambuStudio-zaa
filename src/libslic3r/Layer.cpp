@@ -179,6 +179,18 @@ bool Layer::has_compatible_layer_regions(const PrintRegionConfig &config, const 
            && config.outer_wall_speed.get_at(get_config_idx_for_filament(config.wall_filament)) == other_config.outer_wall_speed.get_at(get_config_idx_for_filament(config.wall_filament))
            && config.gap_infill_speed.get_at(get_config_idx_for_filament(config.wall_filament)) == other_config.gap_infill_speed.get_at(get_config_idx_for_filament(config.wall_filament))
            && config.detect_overhang_wall == other_config.detect_overhang_wall
+           && config.wave_overhangs == other_config.wave_overhangs
+           && config.wave_overhangs_instead_of_bridges == other_config.wave_overhangs_instead_of_bridges
+           && config.wave_overhang_outer_perimeters == other_config.wave_overhang_outer_perimeters
+           && config.wave_overhang_perimeter_overlap == other_config.wave_overhang_perimeter_overlap
+           && config.wave_overhang_minimum_width == other_config.wave_overhang_minimum_width
+           && config.wave_overhang_pattern == other_config.wave_overhang_pattern
+           && config.wave_overhang_line_spacing == other_config.wave_overhang_line_spacing
+           && config.wave_overhang_line_width == other_config.wave_overhang_line_width
+           && config.wave_overhang_flow_ratio == other_config.wave_overhang_flow_ratio
+           && config.wave_overhang_print_speed == other_config.wave_overhang_print_speed
+           && config.wave_overhang_travel_speed == other_config.wave_overhang_travel_speed
+           && config.wave_overhang_fan_speed == other_config.wave_overhang_fan_speed
            && config.filter_out_gap_fill.value == other_config.filter_out_gap_fill.value
            && config.opt_serialize("inner_wall_line_width") == other_config.opt_serialize("inner_wall_line_width")
            && config.opt_serialize("outer_wall_line_width") == other_config.opt_serialize("outer_wall_line_width")
@@ -201,6 +213,9 @@ bool Layer::has_compatible_layer_regions(const PrintRegionConfig &config, const 
 void Layer::make_perimeters()
 {
     BOOST_LOG_TRIVIAL(trace) << "Generating perimeters for layer " << this->id();
+    // Reset every region, including regions whose perimeter paths are merged into another.
+    for (LayerRegion *layerm : m_regions)
+        layerm->m_wave_overhang_filled_area.clear();
     // keep track of regions whose perimeters we have already generated
     std::vector<unsigned char> done(m_regions.size(), false);
 
@@ -292,6 +307,19 @@ void Layer::make_perimeters()
 	    }
 
     BOOST_LOG_TRIVIAL(trace) << "Generating perimeters for layer " << this->id() << " - Done";
+}
+
+Polygons Layer::wave_overhang_filled_area() const
+{
+    Polygons filled_area;
+    for (const LayerRegion *layerm : m_regions) {
+        const PrintRegionConfig &config = layerm->region().config();
+        // A support preview may reuse slices after a process setting changes.
+        // Cached coverage is authoritative only while this region still prints waves.
+        if (config.wave_overhangs.value && config.wall_loops.value > 0)
+            append(filled_area, layerm->wave_overhang_filled_area());
+    }
+    return filled_area.empty() ? Polygons{} : union_(filled_area);
 }
 
 //BBS: use aabbtree to get distance

@@ -364,6 +364,8 @@ set(lisbslic3r_sources
     TriangleSetSampling.cpp
     TriangleSetSampling.hpp
     MTUtils.hpp
+    WaveOverhangs.cpp
+    WaveOverhangs.hpp
     VariableWidth.cpp
     VariableWidth.hpp
     Zipper.hpp

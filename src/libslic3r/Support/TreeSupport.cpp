@@ -932,11 +932,18 @@ void TreeSupport::detect_overhangs(bool check_support_necessity/* = false*/)
                 // add enforcer
                 ExPolygons enforced_overhangs;
                 ExPolygons blocker;
-                if (!enforcers.empty()) 
+                if (layer_nr < enforcers.size())
                     enforced_overhangs = intersection_ex(diff_ex(layer->lslices_extrudable, lower_layer->lslices_extrudable), enforcers[layer_nr]);
                 if (is_auto(stype)) {
                     // normal overhang
                     overhangs_all_layers[layer_nr] = std::move(diff_ex(curr_polys, lower_layer_offseted));
+                    // Keep explicit enforcers authoritative: remove successful wave areas
+                    // from automatic contacts before adding enforced contacts below.
+                    if (config.support_remaining_areas_after_wave_overhangs.value) {
+                        Polygons wave_filled_areas = layer->wave_overhang_filled_area();
+                        if (!wave_filled_areas.empty())
+                            overhangs_all_layers[layer_nr] = diff_ex(overhangs_all_layers[layer_nr], wave_filled_areas);
+                    }
                     // if is auto, add blocker first
                     if (layer_nr < blockers.size() && !blockers[layer_nr].empty()) {
                         // Arthur: union_ is a must because after mirroring, the blocker polygons are in left-hand coordinates, ie clockwise,

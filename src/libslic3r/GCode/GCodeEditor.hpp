@@ -63,6 +63,8 @@ struct CoolingLine
         // Internal perimeter types for ConsistentSurface cooling logic
         TYPE_INTERNAL_PERIMETER       = 1 << 20,
         TYPE_FIRST_INTERNAL_PERIMETER = 1 << 21,
+        TYPE_WAVE_FAN_START           = 1 << 22,
+        TYPE_WAVE_FAN_END             = 1 << 23,
     };
 
     CoolingLine(unsigned int type, size_t line_start, size_t line_end)
@@ -99,6 +101,8 @@ struct CoolingLine
     inline float total_length() const { return this->adjustable_length + this->non_adjustable_length; }
     inline float total_time_max() const { return this->adjustable_time_max + this->non_adjustable_time; }
 
+    // Explicit fan percentage carried by a wave cooling marker.
+    int wave_fan_speed = -1;
     size_t type;
     // Start of this line at the G-code snippet.
     size_t line_start;

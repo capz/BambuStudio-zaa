@@ -5045,7 +5045,11 @@ double GCode::get_path_speed(const ExtrusionPath &path)
         bool use_filament_bridge_speed = FILAMENT_CONFIG(override_process_overhang_speed);
         speed = use_filament_bridge_speed ? FILAMENT_CONFIG(filament_bridge_speed) : NOZZLE_CONFIG(bridge_speed);
     }
+    if (path.is_wave_overhang && m_config.wave_overhang_print_speed.value > 0.)
+        speed = m_config.wave_overhang_print_speed.value;
     auto _mm3_per_mm = path.mm3_per_mm * double(m_curr_print->calib_mode() == CalibMode::Calib_Flow_Rate ? this->config().print_flow_ratio.value : 1);
+    if (path.is_wave_overhang && !path.is_wave_overhang_shell)
+        _mm3_per_mm *= m_config.wave_overhang_flow_ratio.value;
 
     // BBS: if not set the speed, then use the filament_max_volumetric_speed directly
     double filament_max_volumetric_speed = FILAMENT_CONFIG(filament_max_volumetric_speed);
@@ -5326,7 +5330,24 @@ std::string GCode::extrude_entity(const ExtrusionEntity &entity, std::string des
         return this->extrude_multi_path(*multipath, description, speed);
     else if (const ExtrusionLoop* loop = dynamic_cast<const ExtrusionLoop*>(&entity))
         return this->extrude_loop(*loop, description, speed);
-    else
+    else if (const auto* collection = dynamic_cast<const ExtrusionEntityCollection*>(&entity)) {
+        std::string gcode;
+        // Ordering has already been resolved by the caller. Wave fronts depend
+        // on previously printed fronts, including within nested no_sort groups.
+        for (const ExtrusionEntity* child : collection->entities) {
+            if (description == "perimeter" && !child->is_collection()) {
+                // Layer assigns cooling nodes to the retained walls inside the
+                // ordered island. Its wrapper does not carry those child IDs.
+                int cooling_node = child->get_cooling_node();
+                if (const auto* path = dynamic_cast<const ExtrusionPath*>(child))
+                    if (path->is_wave_overhang && !path->is_wave_overhang_shell)
+                        cooling_node = -1;
+                gcode += "; COOLING_NODE: " + std::to_string(cooling_node) + "\n";
+            }
+            gcode += this->extrude_entity(*child, description, speed);
+        }
+        return gcode;
+    } else
         throw Slic3r::InvalidArgument("Invalid argument supplied to extrude()");
     return "";
 }
@@ -5996,6 +6017,14 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
     double desiredMaxSpeed, desiredMaxAcc;
 
     bool do_slowdown_by_height = slowDownByHeight(desiredMaxSpeed, desiredMaxAcc, path);
+    if (path.is_wave_overhang && m_config.wave_overhang_travel_speed.value > 0.) {
+        const double wave_travel_speed = do_slowdown_by_height ?
+            std::min(m_config.wave_overhang_travel_speed.value, desiredMaxSpeed) :
+            m_config.wave_overhang_travel_speed.value;
+        for (double& value : m_writer.config.travel_speed.values)
+            if (!std::isnan(value))
+                value = wave_travel_speed;
+    }
 
     // go to first point of extrusion path
     //BBS: path.first_point is 2D point. But in lazy raise case, lift z is done in travel_to function.
@@ -6010,6 +6039,9 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
         m_need_change_layer_lift_z = false;
     }
 
+    // Restore the temporary wave travel override before any subsequent path.
+    if (path.is_wave_overhang)
+        m_writer.config.travel_speed = temp_travel_speed;
     // restore travel speed and acceleration
     if (do_slowdown_by_height) {
         m_writer.config.travel_speed = temp_travel_speed;
@@ -6081,6 +6113,9 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
     else if (this->on_first_layer())
         _mm3_per_mm *= resolve_initial_layer_flow_ratio(m_config.initial_layer_flow_ratio.value,
                                                        FILAMENT_CONFIG(filament_initial_layer_flow_ratio));
+
+    if (path.is_wave_overhang && !path.is_wave_overhang_shell)
+        _mm3_per_mm *= m_config.wave_overhang_flow_ratio.value;
 
     double e_per_mm = m_writer.filament()->e_per_mm3() * _mm3_per_mm;
 
@@ -6158,6 +6193,8 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
         calc_speed_by_role();
         speed = std::min(previous_speed, speed);
     } //otherwise, keep previous speed in other conditions
+    if (path.is_wave_overhang && m_config.wave_overhang_print_speed.value > 0.)
+        speed = m_config.wave_overhang_print_speed.value;
 
     //BBS: if not set the speed, then use the filament_max_volumetric_speed directly
     double filament_max_volumetric_speed = FILAMENT_CONFIG(filament_max_volumetric_speed);
@@ -6257,7 +6294,9 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
     std::string comment;
     bool cooling_extrude = false;
     if (m_enable_cooling_markers) {
-        if (FILAMENT_CONFIG(enable_overhang_bridge_fan)) {
+        if (path.is_wave_overhang)
+            gcode += ";_WAVE_FAN_START" + std::to_string(std::clamp(m_config.wave_overhang_fan_speed.value, 0, 100)) + "\n";
+        if (!path.is_wave_overhang && FILAMENT_CONFIG(enable_overhang_bridge_fan)) {
             //BBS: Overhang_threshold_none means Overhang_threshold_1_4 and forcing cooling for all external perimeter
             int overhang_threshold = FILAMENT_CONFIG(overhang_fan_threshold) == Overhang_threshold_none ?
                 Overhang_threshold_none : FILAMENT_CONFIG(overhang_fan_threshold) - 1;
@@ -6269,7 +6308,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
 
         int overhang_boundary_for_cooling = EXTRUDER_CONFIG(overhang_threshold_participating_cooling);
 
-        if (!is_bridge(path.role()) && path.get_overhang_degree() <= overhang_boundary_for_cooling) {
+        if (!path.is_wave_overhang && !is_bridge(path.role()) && path.get_overhang_degree() <= overhang_boundary_for_cooling) {
             cooling_extrude = true;
             comment = ";_EXTRUDE_SET_SPEED";
         }
@@ -6369,7 +6408,9 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
             gcode += ";_EXTRUDE_END\n";
 
 
-        if (FILAMENT_CONFIG(enable_overhang_bridge_fan)) {
+        if (path.is_wave_overhang)
+            gcode += ";_WAVE_FAN_END\n";
+        if (!path.is_wave_overhang && FILAMENT_CONFIG(enable_overhang_bridge_fan)) {
             //BBS: Overhang_threshold_none means Overhang_threshold_1_4 and forcing cooling for all external perimeter
             int overhang_threshold = FILAMENT_CONFIG(overhang_fan_threshold) == Overhang_threshold_none ?
                 Overhang_threshold_none : FILAMENT_CONFIG(overhang_fan_threshold) - 1;

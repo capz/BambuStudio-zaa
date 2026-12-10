@@ -771,6 +771,12 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     for (auto el : {"sparse_infill_lattice_angle_1", "sparse_infill_lattice_angle_2"}) toggle_line(el, lattice_options);
 
     bool has_spiral_vase         = config->opt_bool("spiral_mode");
+    const bool have_wave_overhangs = config->opt_bool("wave_overhangs") &&
+                                    config->opt_int("wall_loops") > 0 && !has_spiral_vase;
+    toggle_field("wave_overhangs", config->opt_int("wall_loops") > 0 && !has_spiral_vase);
+    for (auto key : {"wave_overhangs_instead_of_bridges", "wave_overhang_outer_perimeters", "wave_overhang_perimeter_overlap", "wave_overhang_minimum_width", "wave_overhang_pattern", "wave_overhang_line_spacing", "wave_overhang_line_width", "wave_overhang_flow_ratio", "wave_overhang_print_speed", "wave_overhang_travel_speed", "wave_overhang_fan_speed", "support_remaining_areas_after_wave_overhangs"})
+        toggle_field(key, have_wave_overhangs);
+
     toggle_line("spiral_mode_smooth", has_spiral_vase);
     toggle_line("spiral_mode_max_xy_smoothing", config->opt_bool("spiral_mode_smooth"));
     toggle_field("z_direction_outwall_speed_continuous", !has_spiral_vase);
