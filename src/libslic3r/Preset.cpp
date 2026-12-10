@@ -399,6 +399,14 @@ void Preset::normalize(DynamicPrintConfig &config)
         // BBS
         size_t n = (filament_diameter == nullptr) ? 1 : filament_diameter->values.size();
         const auto &defaults = FullPrintConfig::defaults();
+
+        // Older presets can list several variants while inheriting only one default flow ratio.
+        constexpr auto initial_layer_flow_key = "filament_initial_layer_flow_ratio";
+        const auto *variants = config.option<ConfigOptionStrings>("filament_extruder_variant", false);
+        if (auto *ratios = config.option<ConfigOptionFloats>(initial_layer_flow_key, false);
+            ratios && variants && ratios->size() < variants->size())
+            ratios->resize(variants->size(), defaults.option(initial_layer_flow_key));
+
         for (const std::string &key : Preset::filament_options()) {
             if (key == "compatible_prints" || key == "compatible_printers")
                 continue;
@@ -970,6 +978,7 @@ static std::vector<std::string> s_Preset_print_options {
     "support_angle", "support_interface_top_layers", "support_interface_bottom_layers",
     "support_interface_pattern", "support_interface_spacing", "support_interface_loop_pattern",
     "support_top_z_distance", "support_on_build_plate_only","support_critical_regions_only", "support_remove_small_overhang",
+    "support_sway_braces", "support_sway_brace_grip_from", "support_sway_brace_tine_spacing", "support_sway_brace_depth",
     "bridge_no_support", "thick_bridges", "max_bridge_length", "print_sequence",
     "filename_format", "wall_filament", "support_bottom_z_distance",
     "sparse_infill_filament", "solid_infill_filament", "support_filament", "support_interface_filament","support_interface_not_for_body",
@@ -1011,7 +1020,8 @@ static std::vector<std::string> s_Preset_filament_options{/*"filament_colour", *
                                                           "filament_soluble", "filament_is_support", "filament_printable", "filament_scarf_seam_type", "filament_scarf_height",
                                                           "filament_scarf_gap", "filament_scarf_length",
     "filament_max_volumetric_speed", "impact_strength_z", "filament_ramming_volumetric_speed","filament_ramming_volumetric_speed_nc", "filament_adaptive_volumetric_speed",
-    "filament_flow_ratio", "filament_density", "filament_adhesiveness_category", "filament_cost", "filament_minimal_purge_on_wipe_tower",
+    "filament_flow_ratio", "filament_initial_layer_flow_ratio", "filament_density", "filament_adhesiveness_category", "filament_cost",
+    "filament_minimal_purge_on_wipe_tower",
     "nozzle_temperature", "nozzle_temperature_initial_layer",
     // BBS
     "cool_plate_temp", "eng_plate_temp", "hot_plate_temp", "textured_plate_temp", "cool_plate_temp_initial_layer", "eng_plate_temp_initial_layer", "hot_plate_temp_initial_layer","textured_plate_temp_initial_layer",

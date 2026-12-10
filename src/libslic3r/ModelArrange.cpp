@@ -169,7 +169,7 @@ ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::
     auto raft_first_layer_expansion_ptr = obj->get_config_value<ConfigOptionFloat>(config, "raft_first_layer_expansion");
     float raft_expansion                = raft_first_layer_expansion_ptr ? raft_first_layer_expansion_ptr->getFloat() : 0.0;
 
-    if (enable_support && (support_type == stNormalAuto || support_type == stNormal))
+    if (enable_support && !is_tree(support_type))
         ap.brim_width = 6.0;
     else if (enable_support) {
         ap.brim_width = std::max(24.0f, raft_expansion); // 2*MAX_BRANCH_RADIUS_FIRST_LAYER

@@ -615,6 +615,12 @@ bool ConfigBase::set_deserialize_raw(const t_config_option_key &opt_key_src, con
 
     ConfigOption *opt = this->option(opt_key, true);
     assert(opt != nullptr);
+    // Older input may omit this setting or provide an empty array. Preserve
+    // the neutral default so variant mapping can always read a value.
+    if (!append && value.empty() && opt_key == "filament_initial_layer_flow_ratio") {
+        opt->set(optdef->default_value.get());
+        return true;
+    }
     bool success     = false;
     bool substituted = false;
     if (optdef->type == coBools && substitutions_ctxt.rule != ForwardCompatibilitySubstitutionRule::Disable) {
