@@ -209,7 +209,10 @@ double layer_clearance(const PrintObjectConfig &config, bool first_layer)
 Flow fin_layer_flow(const PrintObject &object, const Layer &layer, bool first_layer,
                    std::optional<size_t> extruder, FlowRole role)
 {
-    if (!extruder) {
+    const auto &full_config = object.print()->full_print_config();
+    // In multi-diameter mode the filament selection determines the active nozzle,
+    // even when several nozzles share one physical extruder.
+    if (!extruder || multi_nozzle_diameter_mode_enabled(full_config)) {
         if (role == frSupportMaterialInterface)
             return support_material_interface_flow(&object, float(layer.height));
         return first_layer ? support_material_1st_layer_flow(&object, float(layer.height)) :
@@ -220,7 +223,8 @@ Flow fin_layer_flow(const PrintObject &object, const Layer &layer, bool first_la
     const auto &support_width = first_layer && print_config.initial_layer_line_width.value > 0 ?
         print_config.initial_layer_line_width : object.config().support_line_width;
     return Flow::new_from_config_width(role, support_width.value > 0 ? support_width : object.config().line_width,
-        float(print_config.nozzle_diameter.get_at(*extruder)), float(layer.height));
+        float(primary_nozzle_diameter(full_config)), float(print_config.nozzle_diameter.get_at(*extruder)),
+        float(layer.height), false);
 }
 
 Polylines wall_paths(const Line &run, const Vec2d &normal, const Flow &flow, const Layer &layer, bool tip)
