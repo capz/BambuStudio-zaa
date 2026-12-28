@@ -9,6 +9,9 @@ Bambu Studio is based on [PrusaSlicer](https://github.com/prusa3d/PrusaSlicer) b
 
 See the [wiki](https://github.com/bambulab/BambuStudio/wiki) and the [documentation directory](https://github.com/bambulab/BambuStudio/tree/master/doc) for more information.
 
+> [!NOTE]
+> For an update on the availability of previous Bambu Studio releases, please see our [official announcement](https://github.com/bambulab/BambuStudio/issues/13814).
+
 See [Fins supports](doc/Fins%20supports.md) for automatic breakaway fin supports in this fork.
 
 # What are Bambu Studio's main features?
@@ -52,3 +55,4 @@ The GNU Affero General Public License, version 3 ensures that if you use any par
 
 The bambu networking plugin is based on non-free libraries. It is optional to the Bambu Studio and provides extended networking functionalities for users.
 By default, after installing Bambu Studio without the networking plugin, you can initiate printing through the SD card after slicing is completed.
+

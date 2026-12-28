@@ -47,8 +47,8 @@ struct FinsValidationPrint {
 
     StringObjectException validate() const
     {
-        StringObjectException warning;
-        return print.validate(&warning);
+        std::vector<StringObjectException> warnings;
+        return print.validate(&warnings);
     }
 };
 

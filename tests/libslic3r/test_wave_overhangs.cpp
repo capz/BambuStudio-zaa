@@ -264,7 +264,7 @@ TEST_CASE("Both wall engines replace infill only where anchored waves succeed", 
     std::vector<LoopNode> loop_nodes;
     const PerimeterRegions perimeter_regions;
     PerimeterGenerator generator(&slices, 0.2, Flow(0.45f, 0.2f, 0.4f), &region, &object, &print,
-        false, &loops, &gaps, &fills, &no_overlap, &loop_nodes);
+        0.4f, false, false, &loops, &gaps, &fills, &no_overlap, &loop_nodes);
     generator.layer_id = 1;
     generator.lower_slices = &lower;
     generator.upper_slices = &upper;
